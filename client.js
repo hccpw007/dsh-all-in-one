@@ -4091,6 +4091,12 @@ window.__ModuleLoader__.load({
     var ICON_SIZE = 20;
     var IDLE_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_SIZE}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4.6h7.2M2 8h5.2M2 11.4h3.6"/><path d="M11.9 2.6l.6 1.55 1.55.6-1.55.6-.6 1.55-.6-1.55-1.55-.6 1.55-.6z"/><path d="M12.7 9.4l.44 1.15 1.15.44-1.15.44-.44 1.15-.44-1.15-1.15-.44 1.15-.44z"/></svg>`;
     var BUSY_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_SIZE}" aria-hidden="true" class="animate-spin"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.25"/><path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+    var ROLLBACK_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_SIZE}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8a6 6 0 1 0 6-6 6.5 6.5 0 0 0-4.49 1.83L2 5.33"/><path d="M2 2v3.33h3.33"/></svg>`;
+    var ICONS = {
+      idle: IDLE_ICON,
+      busy: BUSY_ICON,
+      rollback: ROLLBACK_ICON
+    };
     var BUTTON_CLASS2 = [
       "flex h-[34px] w-[34px] shrink-0 -translate-y-0.5 items-center justify-center rounded-lg p-0",
       // border-0 与 bg-transparent 都不能省：原生 button 自带 2px 边框与写死的浅灰底色，
@@ -4217,14 +4223,14 @@ window.__ModuleLoader__.load({
           button.setAttribute("aria-label", next.label);
           if (bubble2.textContent !== next.label) bubble2.textContent = next.label;
           if (next.label === "") hideBubble();
-          button.setAttribute("aria-busy", String(next.pending));
+          const busy = next.icon === "busy";
+          button.setAttribute("aria-busy", String(busy));
           button.disabled = next.disabled;
-          button.style.cursor = next.pending ? "progress" : next.disabled ? "default" : "pointer";
-          button.style.opacity = next.disabled && !next.pending ? "0.5" : "";
-          const icon = next.pending ? BUSY_ICON : IDLE_ICON;
-          if (button.dataset.icon !== (next.pending ? "busy" : "idle")) {
-            button.dataset.icon = next.pending ? "busy" : "idle";
-            button.innerHTML = icon;
+          button.style.cursor = busy ? "progress" : next.disabled ? "default" : "pointer";
+          button.style.opacity = next.disabled && !busy ? "0.5" : "";
+          if (button.dataset.icon !== next.icon) {
+            button.dataset.icon = next.icon;
+            button.innerHTML = ICONS[next.icon];
           }
         },
         dispose() {
@@ -4247,6 +4253,9 @@ window.__ModuleLoader__.load({
     // src/features/prompt-optimize/PromptOptimizeDock.tsx
     var EMPTY_STATE = { draft: "", attachmentIds: [], phase: "plain" };
     var useEmptyInput = (selector) => selector(EMPTY_STATE);
+    function sameContent(a, b) {
+      return a.replace(/\s+/g, "") === b.replace(/\s+/g, "");
+    }
     function PromptOptimizeDock({
       sessionId,
       useInput,
@@ -4256,22 +4265,34 @@ window.__ModuleLoader__.load({
     }) {
       const dockRef = (0, import_react12.useRef)(void 0);
       const [pending3, setPending] = (0, import_react12.useState)(false);
+      const [rollback, setRollback] = (0, import_react12.useState)(void 0);
       const readInput = useInput ?? useEmptyInput;
       const draft = readInput((state) => state.draft);
       const phase = readInput((state) => state.phase);
       const empty = draft.trim() === "";
       const disabled = pending3 || sessionId === void 0 || phase !== "plain" || empty;
+      const canRollback = rollback !== void 0 && rollback.sessionId === sessionId && sameContent(draft, rollback.result);
+      const icon = pending3 ? "busy" : canRollback && !disabled ? "rollback" : "idle";
       const label = (() => {
         if (pending3) return t("working");
         if (sessionId === void 0) return t("unavailable");
         if (phase !== "plain") return t("busy");
         if (empty) return t("empty");
+        if (canRollback) return t("rollback");
         return t("action");
       })();
       const activate = () => {
         if (disabled || inputActions === void 0 || sessionId === void 0) return;
+        if (canRollback && rollback !== void 0) {
+          inputActions.setDraft(rollback.original);
+          inputActions.persistDraft();
+          setRollback(void 0);
+          return;
+        }
+        const original = draft;
         setPending(true);
-        void requestOptimize(draft, sessionId).then((optimized) => {
+        void requestOptimize(original, sessionId).then((optimized) => {
+          setRollback({ sessionId, original, result: optimized });
           inputActions.setDraft(optimized);
           inputActions.persistDraft();
         }).catch((error) => {
@@ -4293,7 +4314,7 @@ window.__ModuleLoader__.load({
         };
       }, [useInput !== void 0, inputActions !== void 0]);
       (0, import_react12.useEffect)(() => {
-        const view = { label, disabled, pending: pending3, onActivate: activate };
+        const view = { label, disabled, icon, onActivate: activate };
         dockRef.current?.sync(view);
       });
       return null;
@@ -4377,12 +4398,14 @@ window.__ModuleLoader__.load({
       zh: {
         // 开关标题：卡片只说输入框旁多了一枚按钮，具体效果留给说明行
         title: "\u63D0\u793A\u8BCD\u4F18\u5316",
-        // 开关用途说明：点明入口位置与「先改写、不直接发送」这一关键行为
-        description: "\u53D1\u9001\u6309\u94AE\u53F3\u4FA7\u65B0\u589E\u56FE\u6807\uFF1A\u70B9\u51FB\u628A\u5F53\u524D\u8F93\u5165\u8865\u6210\u5B8C\u6574\u9700\u6C42\u518D\u56DE\u5199\u7ED9\u4F60\u6539\u3002",
+        // 开关用途说明：点明入口位置、改写后回写，以及不满意时图标会变成还原
+        description: "\u53D1\u9001\u6309\u94AE\u5DE6\u4FA7\u65B0\u589E\u56FE\u6807\uFF1A\u70B9\u51FB\u628A\u5F53\u524D\u8F93\u5165\u8865\u6210\u5B8C\u6574\u9700\u6C42\uFF0C\u518D\u70B9\u8FD8\u539F\u539F\u6587\u3002",
         // 开关状态写入失败时的提示
         saveFailed: "\u4FDD\u5B58\u5F00\u5173\u72B6\u6001\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u6D4F\u89C8\u5668\u5B58\u50A8\u6743\u9650\u3002",
         // 按钮名称与悬停提示：说明点击后发生什么
         action: "\u4F18\u5316\u63D0\u793A\u8BCD",
+        // 优化结果仍在输入框里时的悬停提示：说明这次点击会把原文换回来
+        rollback: "\u8FD8\u539F\u4F18\u5316\u524D\u7684\u63D0\u793A\u8BCD",
         // 请求进行中的悬停提示
         working: "\u6B63\u5728\u4F18\u5316\u2026",
         // 草稿为空时的悬停提示
@@ -4397,12 +4420,14 @@ window.__ModuleLoader__.load({
       en: {
         // Switch title
         title: "Prompt polish",
-        // Switch description: entry position and the rewrite-then-edit behaviour
-        description: "An icon right of send: rewrite the draft into a complete request for you to edit.",
+        // Switch description: entry position, the rewrite, and the restore click
+        description: "An icon left of send: complete the draft, then click it again to restore.",
         // Shown when the switch state cannot be stored
         saveFailed: "Could not save the switch state. Check browser storage permissions.",
         // Button label and hover hint
         action: "Polish prompt",
+        // Hover hint while the polished result still sits in the composer
+        rollback: "Restore the prompt from before polishing",
         // Hover hint while the request runs
         working: "Polishing\u2026",
         // Hover hint on an empty draft

@@ -31,14 +31,17 @@ const TOOLTIP_MARGIN = 12
 /** 气泡 id 的递增序号：同一页面可能同时挂多个输入行，id 必须唯一。 */
 let bubbleSequence = 0
 
+/** 按钮图标的三种形态：待优化、请求中、可还原。 */
+export type DockIcon = 'idle' | 'busy' | 'rollback'
+
 /** 按钮的可见状态，由 React 侧按草稿与提交阶段算出后同步过来。 */
 export interface DockView {
   /** 悬停提示与可访问名称。 */
   readonly label: string
   /** 是否禁用。 */
   readonly disabled: boolean
-  /** 是否正在请求优化。 */
-  readonly pending: boolean
+  /** 当前图标形态：请求中显示进度环，结果还在草稿里时显示回退箭头。 */
+  readonly icon: DockIcon
   /** 点击处理。 */
   readonly onActivate: () => void
 }
@@ -54,7 +57,7 @@ export interface DockButton {
 /** 图标边长：比宿主控件里的 16px 字形更大，才不会被旁边的发送圆盖过去。 */
 const ICON_SIZE = 20
 
-/** 空闲时的图标：文字行加星芒，表达「把这句话改得更好」。 */
+/** 待优化时的图标：文字行加星芒，表达「把这句话改得更好」。 */
 const IDLE_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_SIZE}" aria-hidden="true" fill="none"`
   + ' stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">'
   + '<path d="M2 4.6h7.2M2 8h5.2M2 11.4h3.6"/>'
@@ -66,6 +69,23 @@ const BUSY_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_
   + ' class="animate-spin">'
   + '<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.25"/>'
   + '<path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>'
+
+/**
+ * 优化结果仍在输入框里时的图标：逆时针回转箭头，表达「退回优化前的原文」。
+ *
+ * 与 IDLE_ICON 同一套线宽与留白，视觉上只是同一位置的图形换了含义，不引入新控件。
+ */
+const ROLLBACK_ICON = `<svg viewBox="0 0 16 16" width="${ICON_SIZE}" height="${ICON_SIZE}" aria-hidden="true" fill="none"`
+  + ' stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M2 8a6 6 0 1 0 6-6 6.5 6.5 0 0 0-4.49 1.83L2 5.33"/>'
+  + '<path d="M2 2v3.33h3.33"/></svg>'
+
+/** 形态到图标的映射：sync 只需按形态取一次，不必在分支里拼 SVG。 */
+const ICONS: Record<DockIcon, string> = {
+  idle: IDLE_ICON,
+  busy: BUSY_ICON,
+  rollback: ROLLBACK_ICON,
+}
 
 /**
  * 按钮的固定类名。
@@ -298,16 +318,18 @@ export function mountDockButton(): DockButton | undefined {
       // 文案变化时同步气泡内容；内容为空说明状态还没算出来，直接收起
       if (bubble.textContent !== next.label) bubble.textContent = next.label
       if (next.label === '') hideBubble()
-      button.setAttribute('aria-busy', String(next.pending))
-      button.disabled = next.disabled
-      button.style.cursor = next.pending ? 'progress' : next.disabled ? 'default' : 'pointer'
-      button.style.opacity = next.disabled && !next.pending ? '0.5' : ''
 
-      const icon = next.pending ? BUSY_ICON : IDLE_ICON
+      // 请求中按住也点不动，光标与 busy 标记都要说明「正在处理」
+      const busy = next.icon === 'busy'
+      button.setAttribute('aria-busy', String(busy))
+      button.disabled = next.disabled
+      button.style.cursor = busy ? 'progress' : next.disabled ? 'default' : 'pointer'
+      button.style.opacity = next.disabled && !busy ? '0.5' : ''
+
       // 只在图标真的换了时改 DOM，避免每次同步都重建 SVG 打断进行中的动画
-      if (button.dataset.icon !== (next.pending ? 'busy' : 'idle')) {
-        button.dataset.icon = next.pending ? 'busy' : 'idle'
-        button.innerHTML = icon
+      if (button.dataset.icon !== next.icon) {
+        button.dataset.icon = next.icon
+        button.innerHTML = ICONS[next.icon]
       }
     },
     dispose(): void {

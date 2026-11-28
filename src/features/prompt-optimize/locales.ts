@@ -5,12 +5,14 @@ export const promptOptimizeLocales: FeatureLocales = {
   zh: {
     // 开关标题：卡片只说输入框旁多了一枚按钮，具体效果留给说明行
     title: '提示词优化',
-    // 开关用途说明：点明入口位置与「先改写、不直接发送」这一关键行为
-    description: '发送按钮右侧新增图标：点击把当前输入补成完整需求再回写给你改。',
+    // 开关用途说明：点明入口位置、改写后回写，以及不满意时图标会变成还原
+    description: '发送按钮左侧新增图标：点击把当前输入补成完整需求，再点还原原文。',
     // 开关状态写入失败时的提示
     saveFailed: '保存开关状态失败，请检查浏览器存储权限。',
     // 按钮名称与悬停提示：说明点击后发生什么
     action: '优化提示词',
+    // 优化结果仍在输入框里时的悬停提示：说明这次点击会把原文换回来
+    rollback: '还原优化前的提示词',
     // 请求进行中的悬停提示
     working: '正在优化…',
     // 草稿为空时的悬停提示
@@ -25,12 +27,14 @@ export const promptOptimizeLocales: FeatureLocales = {
   en: {
     // Switch title
     title: 'Prompt polish',
-    // Switch description: entry position and the rewrite-then-edit behaviour
-    description: 'An icon right of send: rewrite the draft into a complete request for you to edit.',
+    // Switch description: entry position, the rewrite, and the restore click
+    description: 'An icon left of send: complete the draft, then click it again to restore.',
     // Shown when the switch state cannot be stored
     saveFailed: 'Could not save the switch state. Check browser storage permissions.',
     // Button label and hover hint
     action: 'Polish prompt',
+    // Hover hint while the polished result still sits in the composer
+    rollback: 'Restore the prompt from before polishing',
     // Hover hint while the request runs
     working: 'Polishing…',
     // Hover hint on an empty draft
