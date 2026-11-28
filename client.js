@@ -4510,13 +4510,19 @@ window.__ModuleLoader__.load({
     }
 
     // src/features/session-history/turn-nav.ts
+    var NAV_FRAME_SELECTOR = 'nav[class*="_frame"]';
+    var NAV_MARKS_SELECTOR = '[class*="_marks"]';
     function findNav() {
       for (const nav of document.querySelectorAll("nav")) {
         if (!(nav instanceof HTMLElement)) continue;
-        if (nav.querySelector("[data-index]") === null) continue;
-        return nav;
+        if (nav.querySelector("[data-index]") !== null) return nav;
+        if (nav.matches(NAV_FRAME_SELECTOR) && nav.querySelector(NAV_MARKS_SELECTOR) !== null) return nav;
       }
       return null;
+    }
+    function containsTurnNav(node) {
+      if (node.matches("nav") || node.querySelector("nav") !== null) return true;
+      return node.closest("nav") !== null;
     }
     var NAV_ATTRIBUTE = "data-aio-turn-nav";
     var SINGLE_NAV_ATTRIBUTE = "data-aio-turn-nav-single";
@@ -4652,6 +4658,16 @@ window.__ModuleLoader__.load({
         if (nav !== null && slot !== null) placeLeft(nav, slot, handle);
         if (singleNav !== null && singleSlot !== null) placeLeft(singleNav, singleSlot, handle);
       };
+      const claimNavNow = () => {
+        const nextNav = findNav();
+        if (nextNav === null || nextNav.hasAttribute(NAV_ATTRIBUTE)) return;
+        const nextHandle = document.querySelector(WIDTH_HANDLE_SELECTOR);
+        if (!(nextHandle instanceof HTMLElement) || nextHandle.getBoundingClientRect().height === 0) return;
+        const container = nextNav.parentElement;
+        if (container === null) return;
+        nextNav.setAttribute(NAV_ATTRIBUTE, "");
+        placeLeft(nextNav, container, nextHandle);
+      };
       const scrollToTop = () => {
         const column = document.querySelector("[data-chat-flow]");
         const list = column?.parentElement ?? null;
@@ -4720,7 +4736,9 @@ window.__ModuleLoader__.load({
             if (handle !== null && handle !== slot) resizeObserver.observe(handle);
           }
         }
-        if (nav !== null && !nav.hasAttribute(NAV_ATTRIBUTE)) nav.setAttribute(NAV_ATTRIBUTE, "");
+        if (nav !== null && handle !== null && !nav.hasAttribute(NAV_ATTRIBUTE)) {
+          nav.setAttribute(NAV_ATTRIBUTE, "");
+        }
         syncSingleNav();
         positionNav();
       };
@@ -4731,14 +4749,38 @@ window.__ModuleLoader__.load({
           track();
         });
       };
+      const touchesTurnNav = (records) => {
+        if (nav !== null && (!nav.isConnected || nav.parentElement !== slot)) return true;
+        if (slot !== null && !slot.isConnected) return true;
+        if (handle !== null && !handle.isConnected) return true;
+        if (singleSlot !== null && !singleSlot.isConnected) return true;
+        if (nav !== null && handle !== null) return false;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (!(node instanceof Element)) continue;
+            if (nav === null && containsTurnNav(node)) return true;
+            if (handle === null && (node.matches(WIDTH_HANDLE_SELECTOR) || node.querySelector(WIDTH_HANDLE_SELECTOR) !== null)) {
+              return true;
+            }
+          }
+        }
+        return false;
+      };
       if (typeof ResizeObserver === "function") {
         resizeObserver = new ResizeObserver(schedule);
       }
+      const observer = new MutationObserver((records) => {
+        if (!touchesTurnNav(records)) return;
+        claimNavNow();
+        schedule();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
       track();
       window.addEventListener("resize", schedule);
       const timer = window.setInterval(track, 2e3);
       return () => {
         disposed = true;
+        observer.disconnect();
         window.clearInterval(timer);
         window.removeEventListener("resize", schedule);
         resizeObserver?.disconnect();

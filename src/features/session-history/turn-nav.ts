@@ -8,7 +8,21 @@
  * 会话只有一轮时宿主不渲染导航条（`TurnNavigator` 在条目不足两条时直接返回 null），
  * 插件在同样的位置补一条外观相同的横杠：「回到顶部」。第二轮出现后宿主接管，自建条
  * 随即撤掉，两者的点击与定位规则保持一致。
+ *
+ * 切换工作区或会话时，宿主会整棵重建会话视图，导航条随后才挂上来。观察器在重建的
+ * 同一帧重新认领并定位，导航条不会先按宿主默认位置出现在右侧。
  */
+
+/**
+ * 宿主导航条骨架的类名特征：CSS Module 带构建期哈希，只有语义后缀 `_frame` 稳定。
+ *
+ * 骨架刚挂上来时虚拟列表还没渲染出轮次标记，只能靠类名先认领；宿主改版导致类名变化时
+ * 退化为等标记出现（最多两帧），不会误伤其它导航。
+ */
+const NAV_FRAME_SELECTOR = 'nav[class*="_frame"]'
+
+/** 骨架里的标记容器：与 `_frame` 组合判定，排除侧边栏等其它带 `_frame` 类的导航。 */
+const NAV_MARKS_SELECTOR = '[class*="_marks"]'
 
 /**
  * 找到宿主的轮次导航条。
@@ -16,17 +30,36 @@
  * 不能用 `aria-label` 匹配：那是随界面语言变化的文案（宿主内置 8 种语言），
  * 非中文界面下会完全匹配不到，功能整体失效且不报错。改用结构特征——导航条里
  * 每个轮次标记都带 `data-index`，而界面中其它导航（侧边栏等）没有这个属性。
+ *
+ * 骨架阶段（`nav` 已插入、标记还在虚拟列表里没渲染）也要认领：否则这一两帧里
+ * 导航条仍按宿主的右侧布局显示，切换会话时会看到它从右跳到左。
  * @returns 导航条元素；会话视图还没渲染或结构变化时返回 null
  */
 function findNav(): HTMLElement | null {
   for (const nav of document.querySelectorAll('nav')) {
     if (!(nav instanceof HTMLElement)) continue
-    if (nav.querySelector('[data-index]') === null) continue
-
-    return nav
+    if (nav.querySelector('[data-index]') !== null) return nav
+    if (nav.matches(NAV_FRAME_SELECTOR) && nav.querySelector(NAV_MARKS_SELECTOR) !== null) return nav
   }
 
   return null
+}
+
+/**
+ * 新增子树里是否包含宿主的轮次导航条。
+ *
+ * 宿主先插入 `nav` 骨架，轮次标记由虚拟列表在拿到尺寸后才补出来，所以「导航条出现」
+ * 与「出现带 `data-index` 的标记」是两次变化，两者都要算数；标记本身也可能单独插入
+ * 已有导航条里。侧边栏等其它导航同样用 `nav`，但不会落在轮次导航条内部。
+ * @param node 本批新增的顶层节点
+ * @returns 子树中出现宿主导航条（或其中的轮次标记）时返回 true
+ */
+function containsTurnNav(node: Element): boolean {
+  // 导航条骨架出现：此刻里面的轮次标记可能还没渲染
+  if (node.matches('nav') || node.querySelector('nav') !== null) return true
+
+  // 轮次标记后插入已有导航条
+  return node.closest('nav') !== null
 }
 
 /** 导航条被移动到左侧后打的标记属性，插件样式据此生效。 */
@@ -245,6 +278,28 @@ export function installTurnNav(): () => void {
   }
 
   /**
+   * 导航条骨架刚插进来时同步认领并定位。
+   *
+   * 切换会话时宿主会重建整个会话视图，主线程被历史消息渲染占满，等下一帧再处理
+   * 会让导航条先按宿主的右侧布局画出来（实测能看到 100ms 以上的右置）。观察器回调
+   * 在渲染提交之后的微任务里跑，此时同步改属性和定位，浏览器还没绘制，也就不会闪。
+   */
+  const claimNavNow = (): void => {
+    const nextNav = findNav()
+    if (nextNav === null || nextNav.hasAttribute(NAV_ATTRIBUTE)) return
+
+    // 手柄还没落位时算不出左置位置：交给下一帧的 track，避免导航条贴到最左边
+    const nextHandle = document.querySelector(WIDTH_HANDLE_SELECTOR)
+    if (!(nextHandle instanceof HTMLElement) || nextHandle.getBoundingClientRect().height === 0) return
+
+    const container = nextNav.parentElement
+    if (container === null) return
+
+    nextNav.setAttribute(NAV_ATTRIBUTE, '')
+    placeLeft(nextNav, container, nextHandle)
+  }
+
+  /**
    * 点击自建横杠回到会话顶部。
    *
    * 宿主有两种布局：有外层滚动容器时由它滚，没有时正文列表自己就是滚动容器。
@@ -357,7 +412,10 @@ export function installTurnNav(): () => void {
       }
     }
 
-    if (nav !== null && !nav.hasAttribute(NAV_ATTRIBUTE)) nav.setAttribute(NAV_ATTRIBUTE, '')
+    // 没有左侧手柄就换算不出左置位置：先不打标，否则导航条会贴到容器最左边
+    if (nav !== null && handle !== null && !nav.hasAttribute(NAV_ATTRIBUTE)) {
+      nav.setAttribute(NAV_ATTRIBUTE, '')
+    }
     syncSingleNav()
     positionNav()
   }
@@ -372,19 +430,65 @@ export function installTurnNav(): () => void {
     })
   }
 
+  /**
+   * 只对「导航条或定位参照物被重建」调度。
+   *
+   * 会话正文的流式输出也在 body 子树里，但导航条与左侧手柄一旦就绪就长期存在：
+   * 先看缓存的引用是否还在文档里、导航条的父容器有没有被换掉，命中才调度；
+   * 缺导航条或缺手柄时才去新增节点里找一次，不做全量子树查询。
+   * @param records 本批 DOM 变化
+   * @returns 需要重新认领或重新定位时返回 true
+   */
+  const touchesTurnNav = (records: MutationRecord[]): boolean => {
+    // 宿主重建会话视图：导航条、定位容器或左侧手柄被整体替换
+    if (nav !== null && (!nav.isConnected || nav.parentElement !== slot)) return true
+    if (slot !== null && !slot.isConnected) return true
+    if (handle !== null && !handle.isConnected) return true
+    if (singleSlot !== null && !singleSlot.isConnected) return true
+
+    // 导航条与手柄都在且都还挂着：正文增删不影响它们的定位
+    if (nav !== null && handle !== null) return false
+
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue
+        if (nav === null && containsTurnNav(node)) return true
+        if (
+          handle === null
+          && (node.matches(WIDTH_HANDLE_SELECTOR) || node.querySelector(WIDTH_HANDLE_SELECTOR) !== null)
+        ) {
+          return true
+        }
+      }
+    }
+
+    return false
+  }
+
   if (typeof ResizeObserver === 'function') {
     // 侧边栏展开、窗口缩放、正文宽度调整都会改变容器尺寸；回调里只做一次重新认领
     resizeObserver = new ResizeObserver(schedule)
   }
 
+  // 宿主切换工作区或会话时整棵会话视图会被重建，导航条随后才挂上来：观察器先在
+  // 微任务里同步认领骨架（浏览器还未绘制），再由下一帧的 track 接管后续定位；
+  // 正文流式输出的增删由 touchesTurnNav 过滤掉
+  const observer = new MutationObserver((records) => {
+    if (!touchesTurnNav(records)) return
+    claimNavNow()
+    schedule()
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+
   track()
   window.addEventListener('resize', schedule)
 
-  // 宿主重建会话视图时不发通知：低频兜底重新认领导航条，正常路径由 ResizeObserver 驱动
+  // 观察器只能覆盖产生节点变化的重建：低频兜底重新认领导航条，覆盖纯样式层面的布局变化
   const timer = window.setInterval(track, 2000)
 
   return () => {
     disposed = true
+    observer.disconnect()
     window.clearInterval(timer)
     window.removeEventListener('resize', schedule)
     resizeObserver?.disconnect()
