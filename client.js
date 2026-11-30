@@ -7759,7 +7759,7 @@ window.__ModuleLoader__.load({
         "li",
         {
           key: pack.id,
-          className: "rounded-xl border border-line4 bg-layer1 px-4 py-3"
+          className: `rounded-xl border bg-layer1 px-4 py-3 ${payload?.defaultPackId === pack.id ? "border-success" : "border-line4"}`
         },
         /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex items-start justify-between gap-2" }, /* @__PURE__ */ import_react31.default.createElement("div", { className: "min-w-0 flex-1" }, /* @__PURE__ */ import_react31.default.createElement("h3", { className: "text-[13px] font-medium text-primary" }, pack.name), pack.description ? /* @__PURE__ */ import_react31.default.createElement("p", { className: "mt-1 text-[12px] leading-[18px] text-secondary" }, pack.description) : null), /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex shrink-0 items-center gap-2" }, payload?.defaultPackId === pack.id ? (
           // 默认技能包标识：绿色描边与打钩，和可点击的「设为默认」按钮区分开

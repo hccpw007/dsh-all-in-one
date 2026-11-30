@@ -215,7 +215,10 @@ export function PowerPackPage({ t }: FeaturePageProps) {
           {payload?.packs.map((pack) => (
             <li
               key={pack.id}
-              className="rounded-xl border border-line4 bg-layer1 px-4 py-3"
+              // 默认技能包的卡片改用成功色描边，和卡内「默认」标识同色，一眼可辨
+              className={`rounded-xl border bg-layer1 px-4 py-3 ${
+                payload?.defaultPackId === pack.id ? 'border-success' : 'border-line4'
+              }`}
             >
               {/* 标题与按钮同行：按钮组固定在右上角，标题过长时只让标题区换行 */}
               <div className="flex items-start justify-between gap-2">
