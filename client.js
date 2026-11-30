@@ -6781,7 +6781,7 @@ window.__ModuleLoader__.load({
           const fallbackMode = modes.find((preset) => preset.isDefault)?.id ?? modes[0]?.id ?? "";
           const fromSession = parsePresetId(sessionPreset(ctx, sessionId) ?? "");
           const sessionBlank = sessionId === void 0 || ctx.sessions?.list.getSnapshot().byId[sessionId]?.blank !== false;
-          const fallbackPack = sessionBlank ? recent?.pack || defaultPackId : "";
+          const fallbackPack = sessionBlank ? defaultPackId || recent?.pack || "" : "";
           const recentMode = sessionBlank ? recent?.mode ?? "" : "";
           const mode = staged?.mode || fromSession.mode || recentMode || fallbackMode;
           const pack = packsEnabled ? staged ? staged.pack : fromSession.pack || fallbackPack : "";

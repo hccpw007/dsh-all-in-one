@@ -105,7 +105,7 @@ export interface PowerPacksPayload {
   defaultPackId: string
   /**
    * 记录过的组合，最近使用的在前。
-   * 插件启动时按它重建组合预设，因此它同时决定新会话界面回填哪一个组合。
+   * 插件启动时按它重建组合预设；新会话界面仅在没有默认技能包时用它回填。
    */
   recentComposed: ComposedSelection[]
   catalog: PowerPackCatalog

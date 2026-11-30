@@ -158,7 +158,7 @@ export function createSeatController(ctx: PluginContext): SeatController {
           ? payload.packs.map(({ id, name, description }) => ({ id, name, description }))
           : []
         defaultPackId = payload.enabled ? payload.defaultPackId : ''
-        // 最近一次组合决定重启后新会话界面的回填值
+        // 最近一次组合只在没有设置默认技能包时用于回填新会话界面
         recent = payload.enabled ? payload.recentComposed[0] : undefined
       } catch (error) {
         console.error('[power-pack] 读取技能包列表失败:', error)
@@ -175,8 +175,9 @@ export function createSeatController(ctx: PluginContext): SeatController {
       const sessionBlank =
         sessionId === undefined ||
         ctx.sessions?.list.getSnapshot().byId[sessionId]?.blank !== false
-      // 新会话优先回填上次用过的组合，其次才是默认技能包
-      const fallbackPack = sessionBlank ? (recent?.pack || defaultPackId) : ''
+      // 「设为默认」优先：用户显式指定的默认包不能被上次用过的组合覆盖；
+      // 没有默认时才回填上次组合，避免每次开新会话都要重新手动选择
+      const fallbackPack = sessionBlank ? (defaultPackId || recent?.pack || '') : ''
       const recentMode = sessionBlank ? (recent?.mode ?? '') : ''
       // 模式为空说明会话用的是旧版独立技能包预设，回退到宿主默认模式
       const mode = staged?.mode || fromSession.mode || recentMode || fallbackMode
