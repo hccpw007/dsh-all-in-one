@@ -217,8 +217,9 @@ export function PowerPackPage({ t }: FeaturePageProps) {
               key={pack.id}
               className="rounded-xl border border-line4 bg-layer1 px-4 py-3"
             >
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
+              {/* 文字与按钮固定同一行：摘要较长时让左侧文字换行，按钮组不掉到下一行 */}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
                   {/* 技能包名称 */}
                   <h3 className="text-[13px] font-medium text-primary">{pack.name}</h3>
                   {/* 技能包描述 */}
