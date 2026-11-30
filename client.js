@@ -6521,119 +6521,6 @@ window.__ModuleLoader__.load({
     });
     var import_react25 = __toESM(require("react"), 1);
 
-    // src/features/power-pack/seat.tsx
-    var import_react24 = __toESM(require("react"), 1);
-    var import_dsh_client_ui_primitives4 = require("@deepseek-ai/dsh-client-ui-primitives");
-    var BUILTIN_NAME_KEYS = {
-      standard: "presetStandardName",
-      ptc: "presetPtcName",
-      minimal: "presetMinimalName",
-      cordis: "presetCordisName"
-    };
-    var BUILTIN_DESCRIPTION_KEYS = {
-      standard: "presetStandardDescription",
-      ptc: "presetPtcDescription",
-      minimal: "presetMinimalDescription",
-      cordis: "presetCordisDescription"
-    };
-    function presetName(preset, t) {
-      if (preset.name) return preset.name;
-      const key = BUILTIN_NAME_KEYS[preset.id];
-      return key === void 0 ? preset.id : t(key);
-    }
-    function presetDescription(preset, t) {
-      if (preset.description) return preset.description;
-      const key = BUILTIN_DESCRIPTION_KEYS[preset.id];
-      return key === void 0 ? void 0 : t(key);
-    }
-    function PresetDropdown({ current, options, placeholder, disabled, onPick }) {
-      const [open, setOpen] = (0, import_react24.useState)(false);
-      const selected = options.find((option) => option.id === current);
-      const canOpen = !disabled && options.length > 0;
-      const items = options.map((option) => ({
-        id: option.id,
-        label: /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_item" }, /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_itemName" }, option.name), option.description ? (
-          // 选项说明
-          /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_itemDesc" }, option.description)
-        ) : null)
-      }));
-      return /* @__PURE__ */ import_react24.default.createElement(
-        import_dsh_client_ui_primitives4.Menu,
-        {
-          open: open && canOpen,
-          onClose: () => setOpen(false),
-          items,
-          selectedId: current,
-          onSelect: (id) => {
-            setOpen(false);
-            onPick(id);
-          },
-          align: "start",
-          portal: true,
-          className: "ufIuna_menuAnchor",
-          anchor: (
-            // 触发按钮的结构与类名同宿主预设选择器
-            /* @__PURE__ */ import_react24.default.createElement(
-              "button",
-              {
-                type: "button",
-                className: "ufIuna_seat",
-                "aria-haspopup": "menu",
-                "aria-expanded": open && canOpen,
-                disabled: !canOpen,
-                onClick: () => setOpen((value) => !value)
-              },
-              /* @__PURE__ */ import_react24.default.createElement(import_dsh_client_ui_primitives4.IconAgentPresetOutlineRegular, { className: "ufIuna_seatIcon" }),
-              /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_seatLabel" }, selected === void 0 ? placeholder : selected.name),
-              /* @__PURE__ */ import_react24.default.createElement(import_dsh_client_ui_primitives4.IconChevronDownOutlineRegular, { className: "ufIuna_chevron" })
-            )
-          )
-        }
-      );
-    }
-    function PowerPackSeat({
-      sessionId,
-      usePowerPackSeat,
-      load,
-      selectMode,
-      selectPack,
-      applyStaged,
-      t
-    }) {
-      const snapshot = usePowerPackSeat((state) => state);
-      const actionsRef = (0, import_react24.useRef)({ load, applyStaged });
-      actionsRef.current = { load, applyStaged };
-      (0, import_react24.useEffect)(() => {
-        void actionsRef.current.load();
-        if (sessionId !== void 0) void actionsRef.current.applyStaged();
-      }, [sessionId]);
-      const modes = snapshot.modes.map((preset) => ({
-        id: preset.id,
-        name: presetName(preset, t),
-        description: presetDescription(preset, t)
-      }));
-      const disabled = snapshot.status === "loading";
-      return /* @__PURE__ */ import_react24.default.createElement("div", null, /* @__PURE__ */ import_react24.default.createElement("div", { className: "flex items-center gap-1" }, /* @__PURE__ */ import_react24.default.createElement(
-        PresetDropdown,
-        {
-          current: snapshot.mode,
-          options: modes,
-          placeholder: t("modeLabel"),
-          disabled,
-          onPick: (id) => void selectMode(id)
-        }
-      ), snapshot.packsEnabled ? /* @__PURE__ */ import_react24.default.createElement(
-        PresetDropdown,
-        {
-          current: snapshot.pack,
-          options: snapshot.packs,
-          placeholder: t("seatLabel"),
-          disabled,
-          onPick: (id) => void selectPack(id)
-        }
-      ) : null), snapshot.error ? /* @__PURE__ */ import_react24.default.createElement("p", { className: "mt-1 text-[12px] leading-4 text-danger", role: "alert" }, snapshot.error === "session already started" ? t("seatSessionStarted") : `${t("seatSelectFailed")}\uFF1A${snapshot.error}`) : null);
-    }
-
     // src/features/power-pack/api.ts
     var ENDPOINT6 = "/dsh-all-in-one/power-packs";
     var REQUEST_TIMEOUT_MS6 = 2e4;
@@ -6708,6 +6595,27 @@ window.__ModuleLoader__.load({
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body)
       });
+    }
+
+    // src/features/power-pack/rule.ts
+    function isDenied(rule, id) {
+      const selected = rule.items.includes(id);
+      switch (rule.mode) {
+        case "include":
+          return !selected;
+        case "exclude":
+          return selected;
+        default:
+          return false;
+      }
+    }
+
+    // src/features/power-pack/plugin-scope.ts
+    function deniedPlugins(pack, groups) {
+      if (pack === void 0) return [];
+      const rule = pack.plugins;
+      const names = rule.mode === "exclude" ? rule.items.filter((id) => id.startsWith("pkg:")).map((id) => id.slice("pkg:".length)) : groups.filter((group) => group.kind === "installed" && isDenied(rule, group.id)).map((group) => group.id.slice("pkg:".length));
+      return [...new Set(names)].sort((left, right) => left.localeCompare(right));
     }
 
     // src/features/power-pack/seat-store.ts
@@ -6872,10 +6780,235 @@ window.__ModuleLoader__.load({
       return { store, load, selectMode, selectPack, applyStaged };
     }
 
+    // src/features/power-pack/plugin-isolation.ts
+    var SELF_PACKAGE = "dsh-all-in-one";
+    var DEBOUNCE_MS = 120;
+    var CACHE_TTL_MS = 3e4;
+    function createEntryToggler(loader) {
+      const ownDisabled = /* @__PURE__ */ new Set();
+      let queue = Promise.resolve();
+      const findEntry = (name) => {
+        for (const entry of loader.entries()) {
+          if (entry.options.name === name) return entry;
+        }
+        return void 0;
+      };
+      const runOnce = async (names) => {
+        const wanted = new Set(names);
+        for (const name of wanted) {
+          if (name === SELF_PACKAGE) continue;
+          const entry = findEntry(name);
+          if (entry === void 0) continue;
+          if (entry.fiber === void 0) continue;
+          try {
+            await entry.update({ disabled: true });
+            ownDisabled.add(name);
+            console.info("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u5DF2\u505C\u7528\u5BA2\u6237\u7AEF\u63D2\u4EF6", name);
+          } catch (error) {
+            console.error("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u505C\u7528\u5BA2\u6237\u7AEF\u63D2\u4EF6\u5931\u8D25:", name, error);
+          }
+        }
+        for (const name of [...ownDisabled]) {
+          if (wanted.has(name)) continue;
+          const entry = findEntry(name);
+          ownDisabled.delete(name);
+          if (entry === void 0) continue;
+          try {
+            await entry.update({ disabled: false });
+            console.info("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u5DF2\u6062\u590D\u5BA2\u6237\u7AEF\u63D2\u4EF6", name);
+          } catch (error) {
+            console.error("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u6062\u590D\u5BA2\u6237\u7AEF\u63D2\u4EF6\u5931\u8D25:", name, error);
+          }
+        }
+      };
+      return {
+        apply(names) {
+          queue = queue.then(() => runOnce(names)).catch((error) => {
+            console.error("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u5E94\u7528\u63D2\u4EF6\u542F\u505C\u5931\u8D25:", error);
+          });
+          return queue;
+        }
+      };
+    }
+    function activePackId(ctx, seat) {
+      const state = ctx.sessions?.list.getSnapshot();
+      const summary = state?.ids.map((id) => state.byId[id]).find((item) => (item?.retainedBy?.mainView ?? 0) > 0);
+      if (summary !== void 0 && summary.blank === false) {
+        const preset = summary.projectionValues?.agentPreset;
+        return typeof preset === "string" ? parsePresetId(preset).pack : "";
+      }
+      return seat.getSnapshot().pack;
+    }
+    function installPluginIsolation(ctx, seat) {
+      const loader = ctx.loader;
+      if (loader === void 0) return;
+      const toggler = createEntryToggler(loader);
+      let payload;
+      let loadedAt = 0;
+      let timer;
+      let running = false;
+      let rerun = false;
+      const run = async () => {
+        if (running) {
+          rerun = true;
+          return;
+        }
+        running = true;
+        try {
+          if (payload === void 0 || Date.now() - loadedAt > CACHE_TTL_MS) {
+            payload = await loadPowerPacks();
+            loadedAt = Date.now();
+          }
+          const packId = activePackId(ctx, seat);
+          const pack = payload.packs.find((item) => item.id === packId);
+          await toggler.apply(deniedPlugins(pack, payload.catalog.globalGroups));
+        } catch (error) {
+          console.error("[power-pack] \u4F1A\u8BDD\u9694\u79BB\uFF1A\u8BFB\u53D6\u6280\u80FD\u5305\u6216\u5E94\u7528\u9694\u79BB\u5931\u8D25:", error);
+        } finally {
+          running = false;
+          if (rerun) {
+            rerun = false;
+            schedule();
+          }
+        }
+      };
+      function schedule() {
+        if (timer !== void 0) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = void 0;
+          void run();
+        }, DEBOUNCE_MS);
+      }
+      ctx.effect(() => {
+        const offSeat = seat.subscribe(schedule);
+        const offSessions = ctx.sessions?.list.subscribe?.(schedule);
+        schedule();
+        return () => {
+          offSeat();
+          offSessions?.();
+          if (timer !== void 0) window.clearTimeout(timer);
+        };
+      }, "power-pack: plugin isolation");
+    }
+
+    // src/features/power-pack/seat.tsx
+    var import_react24 = __toESM(require("react"), 1);
+    var import_dsh_client_ui_primitives4 = require("@deepseek-ai/dsh-client-ui-primitives");
+    var BUILTIN_NAME_KEYS = {
+      standard: "presetStandardName",
+      ptc: "presetPtcName",
+      minimal: "presetMinimalName",
+      cordis: "presetCordisName"
+    };
+    var BUILTIN_DESCRIPTION_KEYS = {
+      standard: "presetStandardDescription",
+      ptc: "presetPtcDescription",
+      minimal: "presetMinimalDescription",
+      cordis: "presetCordisDescription"
+    };
+    function presetName(preset, t) {
+      if (preset.name) return preset.name;
+      const key = BUILTIN_NAME_KEYS[preset.id];
+      return key === void 0 ? preset.id : t(key);
+    }
+    function presetDescription(preset, t) {
+      if (preset.description) return preset.description;
+      const key = BUILTIN_DESCRIPTION_KEYS[preset.id];
+      return key === void 0 ? void 0 : t(key);
+    }
+    function PresetDropdown({ current, options, placeholder, disabled, onPick }) {
+      const [open, setOpen] = (0, import_react24.useState)(false);
+      const selected = options.find((option) => option.id === current);
+      const canOpen = !disabled && options.length > 0;
+      const items = options.map((option) => ({
+        id: option.id,
+        label: /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_item" }, /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_itemName" }, option.name), option.description ? (
+          // 选项说明
+          /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_itemDesc" }, option.description)
+        ) : null)
+      }));
+      return /* @__PURE__ */ import_react24.default.createElement(
+        import_dsh_client_ui_primitives4.Menu,
+        {
+          open: open && canOpen,
+          onClose: () => setOpen(false),
+          items,
+          selectedId: current,
+          onSelect: (id) => {
+            setOpen(false);
+            onPick(id);
+          },
+          align: "start",
+          portal: true,
+          className: "ufIuna_menuAnchor",
+          anchor: (
+            // 触发按钮的结构与类名同宿主预设选择器
+            /* @__PURE__ */ import_react24.default.createElement(
+              "button",
+              {
+                type: "button",
+                className: "ufIuna_seat",
+                "aria-haspopup": "menu",
+                "aria-expanded": open && canOpen,
+                disabled: !canOpen,
+                onClick: () => setOpen((value) => !value)
+              },
+              /* @__PURE__ */ import_react24.default.createElement(import_dsh_client_ui_primitives4.IconAgentPresetOutlineRegular, { className: "ufIuna_seatIcon" }),
+              /* @__PURE__ */ import_react24.default.createElement("span", { className: "ufIuna_seatLabel" }, selected === void 0 ? placeholder : selected.name),
+              /* @__PURE__ */ import_react24.default.createElement(import_dsh_client_ui_primitives4.IconChevronDownOutlineRegular, { className: "ufIuna_chevron" })
+            )
+          )
+        }
+      );
+    }
+    function PowerPackSeat({
+      sessionId,
+      usePowerPackSeat,
+      load,
+      selectMode,
+      selectPack,
+      applyStaged,
+      t
+    }) {
+      const snapshot = usePowerPackSeat((state) => state);
+      const actionsRef = (0, import_react24.useRef)({ load, applyStaged });
+      actionsRef.current = { load, applyStaged };
+      (0, import_react24.useEffect)(() => {
+        void actionsRef.current.load();
+        if (sessionId !== void 0) void actionsRef.current.applyStaged();
+      }, [sessionId]);
+      const modes = snapshot.modes.map((preset) => ({
+        id: preset.id,
+        name: presetName(preset, t),
+        description: presetDescription(preset, t)
+      }));
+      const disabled = snapshot.status === "loading";
+      return /* @__PURE__ */ import_react24.default.createElement("div", null, /* @__PURE__ */ import_react24.default.createElement("div", { className: "flex items-center gap-1" }, /* @__PURE__ */ import_react24.default.createElement(
+        PresetDropdown,
+        {
+          current: snapshot.mode,
+          options: modes,
+          placeholder: t("modeLabel"),
+          disabled,
+          onPick: (id) => void selectMode(id)
+        }
+      ), snapshot.packsEnabled ? /* @__PURE__ */ import_react24.default.createElement(
+        PresetDropdown,
+        {
+          current: snapshot.pack,
+          options: snapshot.packs,
+          placeholder: t("seatLabel"),
+          disabled,
+          onPick: (id) => void selectPack(id)
+        }
+      ) : null), snapshot.error ? /* @__PURE__ */ import_react24.default.createElement("p", { className: "mt-1 text-[12px] leading-4 text-danger", role: "alert" }, snapshot.error === "session already started" ? t("seatSessionStarted") : `${t("seatSelectFailed")}\uFF1A${snapshot.error}`) : null);
+    }
+
     // src/features/power-pack/client.tsx
     function apply12(ctx, t) {
-      ctx.inject(["sessions", "remote", "remote.agentPresets"], (scoped) => {
+      ctx.inject(["loader", "sessions", "remote", "remote.agentPresets"], (scoped) => {
         const controller = createSeatController(scoped);
+        installPluginIsolation(scoped, controller.store);
         ctx.slots.inject(
           "conversation.hero.agentPreset",
           () => ctx.slots.register(

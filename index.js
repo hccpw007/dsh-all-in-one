@@ -94,7 +94,7 @@ function buildPackRows(pack, isolate) {
   return rows;
 }
 
-// src/features/power-pack/host/isolation.ts
+// src/features/power-pack/rule.ts
 function isDenied(rule, id13) {
   const selected = rule.items.includes(id13);
   switch (rule.mode) {
@@ -106,6 +106,8 @@ function isDenied(rule, id13) {
       return false;
   }
 }
+
+// src/features/power-pack/host/isolation.ts
 var SECTION_PREFIX_ALIASES = {
   "dsh-purge": ["dshpg-"]
 };

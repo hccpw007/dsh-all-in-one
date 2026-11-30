@@ -10,6 +10,7 @@
 import React from 'react'
 
 import type { PluginContext, Translate } from '../../types/plugin'
+import { installPluginIsolation } from './plugin-isolation'
 import { PowerPackSeat, type PowerPackSeatProps } from './seat'
 import { createSeatController } from './seat-store'
 
@@ -20,8 +21,10 @@ import { createSeatController } from './seat-store'
  */
 export function apply(ctx: PluginContext, t: Translate): void {
   // 预设命名空间必须显式 inject：cordis 在未声明依赖时读取属性会直接抛错
-  ctx.inject(['sessions', 'remote', 'remote.agentPresets'], (scoped) => {
+  ctx.inject(['loader', 'sessions', 'remote', 'remote.agentPresets'], (scoped) => {
     const controller = createSeatController(scoped)
+    // 已装插件的客户端界面按当前会话的技能包启停，与宿主侧的工具/提示词隔离对齐
+    installPluginIsolation(scoped, controller.store)
 
     ctx.slots.inject('conversation.hero.agentPreset', () =>
       ctx.slots.register(

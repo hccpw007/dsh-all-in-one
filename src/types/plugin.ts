@@ -312,6 +312,26 @@ export interface ConversationApi {
   releaseDraftAttachment(id: DraftAttachmentId): void
 }
 
+/** 一个客户端插件条目：宿主 loader 按设备上的插件图创建它。 */
+export interface LoaderEntryApi {
+  /** 条目标识，通常与插件包名一致。 */
+  readonly id: string
+  readonly options: { readonly name: string; disabled?: boolean | null }
+  /** 条目当前挂载的 fiber；不存在表示条目没有运行。 */
+  readonly fiber?: unknown
+  /**
+   * 更新条目配置；`disabled` 变化会卸载或重新挂载该插件。
+   * @param options 要合并的选项
+   * @returns 卸载/重挂完成后 resolve
+   */
+  update(options: { disabled?: boolean }, create?: boolean, force?: boolean): Promise<void>
+}
+
+/** 宿主客户端 loader：遍历并临时启停客户端插件条目。 */
+export interface LoaderApi {
+  entries(): Iterable<LoaderEntryApi>
+}
+
 /** 插件上下文：只声明本插件实际依赖的宿主能力。 */
 export interface PluginContext {
   /** 注册随插件生命周期自动清理的副作用，回调返回清理函数。 */
@@ -330,6 +350,8 @@ export interface PluginContext {
   contextMenus?: ContextMenusApi
   /** 远程服务；声明 `remote.agentPresets` 依赖后可用。 */
   remote?: { agentPresets?: AgentPresetsRemote }
+  /** 客户端插件 loader；声明依赖后可用，宿主版本不带时省略。 */
+  loader?: LoaderApi
 }
 
 /** 客户端插件定义，作为 ModuleLoader 工厂的默认导出。 */

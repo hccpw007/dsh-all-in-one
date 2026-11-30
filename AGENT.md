@@ -119,6 +119,10 @@ feature 需要宿主侧能力时（如注入 `index.html`）：在 feature 目�
 │       │   ├── PackEditor.tsx        # 单个技能包的编辑表单
 │       │   ├── ResourceRuleField.tsx # 「全部 / 仅引用 / 仅排除」规则编辑
 │       │   ├── api.ts       # 与宿主侧路由通信
+│       │   ├── client.tsx   # 客户端扩展：新会话界面的模式与技能包选择器
+│       │   ├── plugin-isolation.ts # 按当前对话绑定停用/恢复已装插件的客户端条目
+│       │   ├── plugin-scope.ts     # 从规则算出被排除的已装插件包名（两端共用）
+│       │   ├── rule.ts      # 「全部 / 仅引用 / 仅排除」的排除判断（两端共用）
 │       │   ├── preset-entry.ts # 预设内提示词行，独立打包为 preset-pack.js
 │       │   ├── types.ts     # 客户端与宿主共用的数据模型
 │       │   ├── host.ts      # 宿主侧入口：安装按需注册与 HTTP 路由
@@ -395,12 +399,20 @@ feature 需要宿主侧能力时（如注入 `index.html`）：在 feature 目�
   `host/prompt-overlay.ts` 在宿主侧兜底：预设行把干净段落写进 `globalThis` 上的
   共享 WeakMap，最外层包装在方法返回后按作用域替换。改动这段前先跑
   「构造 dsh-purge 式包装 + 两个预设」的验证，确认未隔离的会话仍能看到注入。
-- **隔离不覆盖客户端界面**：已装插件的 web 客户端 bundle 在页面打开时全局注册，
-  `shell.overlay` 与直接 DOM 挂载的界面（例如 dsh-purge 通过 `HeroNewSessionMount`
-  追加的 `.dshp-hero-chip` 入口）与服务端的预设作用域无关。技能包排除该插件只会摘掉
-  它的工具与提示词，界面仍会显示；要隐藏只能在 profile 的 `bundles` 里移除插件，
-  或在客户端新增按会话的 UI 屏蔽（需要跨插件选择器表，尚未实现）。
-  用户报「排除了还看到插件的东西」时先分清是工具/提示词（隔离失效）还是界面（预期行为）。
+- **客户端界面靠停用条目隔离**：已装插件的 web 客户端 bundle 在页面打开时全局注册，
+  与预设作用域无关，`shell.overlay` 与直接 DOM 挂载的界面（例如 dsh-purge 的
+  `HeroNewSessionMount`）不会因工具掩码而消失。`client/plugin-isolation.ts` 因此按当前
+  对话绑定的技能包，对 `ctx.loader` 里同名条目调用 `update({ disabled })`：停用即卸载该插件
+  的整棵客户端树，切到允许它的对话时恢复。只有 `exclude` 规则可以从条目名直接得到包名；
+  `include` 规则必须靠 `catalog.globalGroups` 枚举，枚举失败时按「不排除」处理。
+- 停用条目的三条约束，改动前必须保留：
+  - 只恢复**本功能停用过的**条目（`ownDisabled`），不能顺手启用宿主自己停用的插件；
+  - 停用前按 `entry.fiber` 的实际状态判断，宿主 graph sync 的 `reconcile` 会把
+    `fiber === undefined` 的条目重建回启用态，靠这条自愈而不是依赖旧记录；
+  - 单条失败只记日志并继续其余条目：插件重启报错不能拖垮页面与其它隔离动作。
+- 该机制覆盖客户端可见功能，不覆盖进程内副作用（定时器、写文件、子进程）；要彻底不加载
+  仍须从 profile 的 `bundles` 移除插件并重启宿主。用户报「排除了还看到插件的东西」时，
+  先确认是 `exclude` 规则里的包名、还是插件图重建导致的短暂恢复。
 
 ## 五之三、组合预设必须按需注册
 

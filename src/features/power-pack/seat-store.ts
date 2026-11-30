@@ -80,7 +80,7 @@ function createSeatStore(): SeatStore {
  * @param presetId 会话记录的预设 id
  * @returns 模式与技能包 id
  */
-function parsePresetId(presetId: string): { mode: string; pack: string } {
+export function parsePresetId(presetId: string): { mode: string; pack: string } {
   if (!presetId.startsWith(PRESET_ID_PREFIX)) return { mode: presetId, pack: '' }
 
   const body = presetId.slice(PRESET_ID_PREFIX.length)

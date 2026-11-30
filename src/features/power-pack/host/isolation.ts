@@ -7,28 +7,9 @@
  * 只能由预设作用域的掩码与提示词过滤屏蔽。
  */
 import type { GlobalToolGroup, PowerPack, ResourceRule } from '../types'
+import { isDenied } from '../rule'
 
 import type { IsolatePlan } from './composition'
-
-/**
- * 判断一个能力标识是否被规则排除。
- * @param rule 技能包规则
- * @param id 能力组标识
- * @returns 需要屏蔽时返回 true
- */
-function isDenied(rule: ResourceRule, id: string): boolean {
-  const selected = rule.items.includes(id)
-
-  switch (rule.mode) {
-    case 'include':
-      // 「仅应用」：没有勾选的组都要屏蔽
-      return !selected
-    case 'exclude':
-      return selected
-    default:
-      return false
-  }
-}
 
 /**
  * 段名与包名不一致的插件的别名前缀。
