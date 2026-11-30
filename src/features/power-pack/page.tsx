@@ -217,7 +217,7 @@ export function PowerPackPage({ t }: FeaturePageProps) {
               key={pack.id}
               className="rounded-xl border border-line4 bg-layer1 px-4 py-3"
             >
-              {/* 文字与按钮固定同一行：摘要较长时让左侧文字换行，按钮组不掉到下一行 */}
+              {/* 标题与按钮同行：按钮组固定在右上角，标题过长时只让标题区换行 */}
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   {/* 技能包名称 */}
@@ -228,12 +228,6 @@ export function PowerPackPage({ t }: FeaturePageProps) {
                       {pack.description}
                     </p>
                   ) : null}
-                  {/* 规则摘要：技能、插件与已安装 MCP 的启用范围 */}
-                  <p className="mt-1 text-[12px] text-secondary">
-                    {t('skillsTitle')}: {modeLabel(pack.skills.mode, t)} · {t('pluginsTitle')}:{' '}
-                    {modeLabel(pack.plugins.mode, t)} · {t('mcpTitle')}:{' '}
-                    {modeLabel(pack.mcp.mode, t)}
-                  </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                   {/* 默认技能包：已是默认只显示标识，否则提供设置入口 */}
@@ -282,6 +276,17 @@ export function PowerPackPage({ t }: FeaturePageProps) {
                   </Button>
                 </div>
               </div>
+              {/* 规则摘要：独占一行用满卡片宽度，避免被按钮组挤窄后从词中间折行 */}
+              <p className="mt-1 text-[12px] text-secondary">
+                {t('skillsTitle')}: {modeLabel(pack.skills.mode, t)} · {t('pluginsTitle')}:{' '}
+                {modeLabel(pack.plugins.mode, t)} · {t('mcpTitle')}:{' '}
+                {modeLabel(pack.mcp.mode, t)} ·{' '}
+                {/* 提示词字数：按去除首尾空白后的字符数统计，只敲空白时显示 0 字 */}
+                {t('promptCharCount').replace(
+                  '{count}',
+                  String(pack.systemPrompt.trim().length),
+                )}
+              </p>
             </li>
           ))}
         </ul>

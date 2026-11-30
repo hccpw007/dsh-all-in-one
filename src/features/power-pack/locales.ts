@@ -60,6 +60,8 @@ export const powerPackLocales: FeatureLocales = {
     pluginsTitle: '插件与工具',
     // MCP 分组标签
     mcpTitle: 'MCP 服务器',
+    // 卡片摘要里的提示词字数；{count} 由界面替换成实际字数
+    promptCharCount: '提示词: {count} 字',
     // 重试加载按钮
     retry: '重试',
     // 三态模式：全部
@@ -175,6 +177,8 @@ export const powerPackLocales: FeatureLocales = {
     pluginsTitle: 'Plugins and tools',
     // MCP group label
     mcpTitle: 'MCP servers',
+    // Prompt character count in the card summary; {count} is replaced with the actual number
+    promptCharCount: 'Prompt: {count} chars',
     // Retry loading button
     retry: 'Retry',
     // Rule mode: all

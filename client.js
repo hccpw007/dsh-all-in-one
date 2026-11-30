@@ -7227,6 +7227,8 @@ window.__ModuleLoader__.load({
         pluginsTitle: "\u63D2\u4EF6\u4E0E\u5DE5\u5177",
         // MCP 分组标签
         mcpTitle: "MCP \u670D\u52A1\u5668",
+        // 卡片摘要里的提示词字数；{count} 由界面替换成实际字数
+        promptCharCount: "\u63D0\u793A\u8BCD: {count} \u5B57",
         // 重试加载按钮
         retry: "\u91CD\u8BD5",
         // 三态模式：全部
@@ -7337,6 +7339,8 @@ window.__ModuleLoader__.load({
         pluginsTitle: "Plugins and tools",
         // MCP group label
         mcpTitle: "MCP servers",
+        // Prompt character count in the card summary; {count} is replaced with the actual number
+        promptCharCount: "Prompt: {count} chars",
         // Retry loading button
         retry: "Retry",
         // Rule mode: all
@@ -7757,7 +7761,7 @@ window.__ModuleLoader__.load({
           key: pack.id,
           className: "rounded-xl border border-line4 bg-layer1 px-4 py-3"
         },
-        /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex items-start justify-between gap-2" }, /* @__PURE__ */ import_react31.default.createElement("div", { className: "min-w-0 flex-1" }, /* @__PURE__ */ import_react31.default.createElement("h3", { className: "text-[13px] font-medium text-primary" }, pack.name), pack.description ? /* @__PURE__ */ import_react31.default.createElement("p", { className: "mt-1 text-[12px] leading-[18px] text-secondary" }, pack.description) : null, /* @__PURE__ */ import_react31.default.createElement("p", { className: "mt-1 text-[12px] text-secondary" }, t("skillsTitle"), ": ", modeLabel(pack.skills.mode, t), " \xB7 ", t("pluginsTitle"), ":", " ", modeLabel(pack.plugins.mode, t), " \xB7 ", t("mcpTitle"), ":", " ", modeLabel(pack.mcp.mode, t))), /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex shrink-0 items-center gap-2" }, payload?.defaultPackId === pack.id ? (
+        /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex items-start justify-between gap-2" }, /* @__PURE__ */ import_react31.default.createElement("div", { className: "min-w-0 flex-1" }, /* @__PURE__ */ import_react31.default.createElement("h3", { className: "text-[13px] font-medium text-primary" }, pack.name), pack.description ? /* @__PURE__ */ import_react31.default.createElement("p", { className: "mt-1 text-[12px] leading-[18px] text-secondary" }, pack.description) : null), /* @__PURE__ */ import_react31.default.createElement("div", { className: "flex shrink-0 items-center gap-2" }, payload?.defaultPackId === pack.id ? (
           // 默认技能包标识：绿色描边与打钩，和可点击的「设为默认」按钮区分开
           /* @__PURE__ */ import_react31.default.createElement("span", { className: "inline-flex items-center gap-1 rounded-lg border border-success px-3 py-1.5 text-[12px] text-success" }, /* @__PURE__ */ import_react31.default.createElement(
             "svg",
@@ -7795,7 +7799,11 @@ window.__ModuleLoader__.load({
             }
           },
           t("edit")
-        ), /* @__PURE__ */ import_react31.default.createElement(Button, { variant: "danger", onClick: () => void handleDelete(pack.id) }, t("delete"))))
+        ), /* @__PURE__ */ import_react31.default.createElement(Button, { variant: "danger", onClick: () => void handleDelete(pack.id) }, t("delete")))),
+        /* @__PURE__ */ import_react31.default.createElement("p", { className: "mt-1 text-[12px] text-secondary" }, t("skillsTitle"), ": ", modeLabel(pack.skills.mode, t), " \xB7 ", t("pluginsTitle"), ":", " ", modeLabel(pack.plugins.mode, t), " \xB7 ", t("mcpTitle"), ":", " ", modeLabel(pack.mcp.mode, t), " \xB7", " ", t("promptCharCount").replace(
+          "{count}",
+          String(pack.systemPrompt.trim().length)
+        ))
       ))), payload ? /* @__PURE__ */ import_react31.default.createElement("p", { className: "text-[12px] text-secondary" }, t("storageHint"), ": ", /* @__PURE__ */ import_react31.default.createElement("code", { className: "break-all" }, payload.storagePath)) : null);
     }
 
