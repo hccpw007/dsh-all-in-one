@@ -127,6 +127,23 @@ async function rebuildOnce(deps: LazyPresetDeps, presetId: string): Promise<stri
   return task
 }
 
+/** 宿主预设服务上「当前默认预设」的读取面。 */
+interface DefaultPresetSource {
+  /** 默认预设 id；宿主以 getter 提供，配置读不到时退回内置默认。 */
+  defaultId?: unknown
+}
+
+/**
+ * 读取宿主当前默认预设 id。
+ * @param api 宿主预设服务
+ * @returns 默认预设 id；读不到时返回 undefined
+ */
+function currentDefaultPreset(api: AgentPresetApi): string | undefined {
+  const value = (api as unknown as DefaultPresetSource).defaultId
+
+  return typeof value === 'string' && value !== '' ? value : undefined
+}
+
 /**
  * 包装一个宿主方法：参数里的组合预设 id 未注册时先重建。
  * @param method 方法名，决定预设 id 的参数下标
@@ -136,9 +153,12 @@ async function rebuildOnce(deps: LazyPresetDeps, presetId: string): Promise<stri
  */
 function guardMethod(method: GuardedMethod, original: HostMethod, deps: LazyPresetDeps): MarkedMethod {
   const wrapped: MarkedMethod = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
-    const wanted = args[PRESET_ARG_INDEX[method]]
+    const argument = args[PRESET_ARG_INDEX[method]]
+    // 新建会话往往不传预设：宿主此时取当前默认预设，若它正是组合 id，
+    // 同样要先重建，否则宿主在定义表里查不到该组合会直接报 not-found
+    const wanted = typeof argument === 'string' ? argument : currentDefaultPreset(deps.api)
 
-    if (typeof wanted === 'string' && isComposedPresetId(wanted)) {
+    if (wanted !== undefined && isComposedPresetId(wanted)) {
       try {
         await rebuildOnce(deps, wanted)
       } catch (error) {
@@ -186,16 +206,17 @@ function mergeRoster(result: unknown, meta: Map<string, { name: string; descript
 }
 
 /**
- * 包装名单方法：在宿主结果上补齐未注册的组合预设，让会话标题旁显示技能包名。
+ * 包装名单方法：在宿主结果上补齐未注册的组合预设，让会话标题旁显示「模式·技能包」。
  * @param original 宿主原方法
+ * @param api 宿主预设服务，用于解析组合显示名里的模式
  * @returns 包装后的方法
  */
-function guardList(original: HostMethod): MarkedMethod {
+function guardList(original: HostMethod, api: AgentPresetApi): MarkedMethod {
   const wrapped: MarkedMethod = async function (this: unknown, ...args: unknown[]): Promise<unknown> {
     const result = await original.apply(this, args)
 
     try {
-      return mergeRoster(result, await pendingComposedMeta())
+      return mergeRoster(result, await pendingComposedMeta(api))
     } catch (error) {
       // 补齐只是展示层：读盘失败时照常返回宿主名单，标签退回显示 id
       console.error('[power-pack] 补齐组合预设名单失败:', error)
@@ -263,5 +284,5 @@ export function installLazyPresets(deps: LazyPresetDeps): void {
   const existing = Object.getOwnPropertyDescriptor(deps.api, listMethod)
   if ((existing?.value as MarkedMethod | undefined)?.[WRAPPED] === true) return
 
-  attachMethod(deps.api, listMethod, guardList(deps.api[listMethod] as HostMethod))
+  attachMethod(deps.api, listMethod, guardList(deps.api[listMethod] as HostMethod, deps.api))
 }

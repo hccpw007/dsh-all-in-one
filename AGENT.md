@@ -413,7 +413,9 @@ CPU 占用显著抬高（三条组合把冷启动从 5.3 秒拖到 10 秒以上�
   既不影响远程校验，也能被 `Object.getOwnPropertyDescriptor` 判定为已安装。
 - **名单必须包装补齐**：按需注册的组合不在宿主 `list()` 里，而会话标题旁的预设标签按
   名单查名字，查不到就退回显示原始 id（重启后第一次打开会话可见 `power-pack-xxx@mode`）。
-  `preset-lazy.ts` 因此也包住宿主名单方法，用 `pendingComposedMeta()` 补上名称与描述。
+  `preset-lazy.ts` 因此也包住宿主名单方法，用 `pendingComposedMeta(api)` 补上名称与描述。
+  组合名固定为「模式·技能包」（如 `标准·默认`）：内置模式用宿主中文显示名去掉「模式」，
+  自定义模式用其声明名称；会话标题标签与宿主设置页的预设列表都显示这个名字。
   补齐行必须带 `isDefault: false`——`remoteExportList` 的结果走严格 schema，该字段必填，
   漏掉会让整个名单被拒、界面直接空掉。
 

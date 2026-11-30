@@ -18,7 +18,7 @@ import type { GlobalToolGroup, PowerPack } from '../types'
 
 import { composePackRows } from './compose'
 import { readComposeState } from './compose-state'
-import { readPresetRows } from './preset-source'
+import { readPresetName, readPresetRows } from './preset-source'
 import type { PresetRow } from './standard-rows'
 import { readPacks } from './store'
 
@@ -100,6 +100,47 @@ const composed = sharedComposed()
  */
 function composedPresetId(packId: string, modeId: string): string {
   return `${PRESET_ID_PREFIX}${packId}@${modeId}`
+}
+
+/**
+ * 宿主内置模式的显示名。
+ *
+ * 内置预设注册时不带 `name`，宿主在界面上按语言包展示；组合预设名称是纯数据
+ * 字段，不走宿主的语言包，因此这里给出与中文界面一致的完整名称。
+ */
+const BUILT_IN_MODE_NAMES: Record<string, string> = {
+  standard: '标准模式',
+  ptc: 'PTC 模式',
+  minimal: '极简模式',
+  cordis: '创造模式',
+}
+
+/**
+ * 取组合显示名里的模式部分：完整模式名去掉「模式」二字。
+ * @param api 宿主的 Agent 预设服务
+ * @param modeId 模式预设标识
+ * @returns 模式名；自定义模式用其声明的名称，未声明时退回标识
+ */
+function modeLabel(api: AgentPresetApi, modeId: string): string {
+  const full = readPresetName(api, modeId) ?? BUILT_IN_MODE_NAMES[modeId] ?? modeId
+  const label = full.replace('模式', '').trim()
+
+  // 名称只有「模式」二字时去掉会空掉，此时保留原名
+  return label === '' ? full : label
+}
+
+/**
+ * 生成组合预设的显示名：「模式·技能包」。
+ *
+ * 会话标题旁的预设标签按名单查名字，只写技能包名会丢掉它建立在哪个模式上；
+ * 把模式放在前面，一眼能看出这条会话的基础能力来自哪种模式。
+ * @param api 宿主的 Agent 预设服务
+ * @param modeId 模式预设标识
+ * @param packName 技能包名称
+ * @returns 组合显示名
+ */
+function composedName(api: AgentPresetApi, modeId: string, packName: string): string {
+  return `${modeLabel(api, modeId)}·${packName}`
 }
 
 /**
@@ -294,9 +335,12 @@ function hasComposedPreset(presetId: string): boolean {
  *
  * 按需注册让这些组合不在宿主名单里，而会话标题旁的预设标签要从名单查名字，
  * 查不到就退回显示原始 id。这里只给出名称与描述供名单补齐，不触发任何挂载。
+ * @param api 宿主的 Agent 预设服务，用于解析模式名
  * @returns 未注册组合的展示元数据，键为组合预设 id
  */
-export async function pendingComposedMeta(): Promise<Map<string, { name: string; description: string }>> {
+export async function pendingComposedMeta(
+  api: AgentPresetApi,
+): Promise<Map<string, { name: string; description: string }>> {
   const selections = await readComposeState()
   if (selections.length === 0) return new Map()
 
@@ -312,7 +356,7 @@ export async function pendingComposedMeta(): Promise<Map<string, { name: string;
     // 已注册的组合由宿主名单自己给出，重复补会覆盖宿主的权威结果
     if (hasComposedPreset(id)) continue
 
-    result.set(id, { name: pack.name, description: pack.description })
+    result.set(id, { name: composedName(api, selection.mode, pack.name), description: pack.description })
   }
 
   return result
@@ -339,14 +383,16 @@ export async function ensureComposedPreset(
   }
 
   const id = composedPresetId(pack.id, modeId)
+  const name = composedName(api, modeId, pack.name)
   const rows = composePackRows(modeRows, pack, groups)
 
   // 宿主的注册表不随插件实例销毁：同名注册可能来自旧配置、热重载前的实例，
-  // 或其它进程刚改过的技能包。只有技能包行完全一致才复用，否则先丢弃再按
-  // 当前配置注册，避免新会话继续拿到旧提示词与旧隔离规则直到重启宿主。
+  // 或其它进程刚改过的技能包。只有技能包行与显示名都一致才复用，否则先丢弃
+  // 再按当前配置注册，避免会话继续拿到旧提示词、旧隔离规则或旧标题标签。
   const registered = readPresetRows(api, id)
   if (registered !== undefined) {
-    if (packRowSignature(registered) === packRowSignature(rows)) return id
+    const sameName = readPresetName(api, id) === name
+    if (sameName && packRowSignature(registered) === packRowSignature(rows)) return id
 
     await dropHostPreset(api, id)
     // 表里可能还记着这条注册的注销函数；定义已丢弃，留着会让后续失效逻辑误判
@@ -356,7 +402,7 @@ export async function ensureComposedPreset(
   try {
     const dispose = await api.register({
       id,
-      name: pack.name,
+      name,
       description: pack.description,
       order: PRESET_ORDER,
       plugins: rows as unknown as Record<string, unknown>[],

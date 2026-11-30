@@ -586,6 +586,11 @@ function readPresetRows(api, presetId) {
   if (!Array.isArray(rows)) return void 0;
   return rows;
 }
+function readPresetName(api, presetId) {
+  const internals = api;
+  const name = internals.definitions?.get(presetId)?.config?.name;
+  return typeof name === "string" && name.trim() !== "" ? name : void 0;
+}
 
 // src/features/power-pack/host/presets.ts
 var PRESET_ID_PREFIX = "power-pack-";
@@ -608,6 +613,20 @@ function sharedComposed() {
 var composed = sharedComposed();
 function composedPresetId(packId, modeId) {
   return `${PRESET_ID_PREFIX}${packId}@${modeId}`;
+}
+var BUILT_IN_MODE_NAMES = {
+  standard: "\u6807\u51C6\u6A21\u5F0F",
+  ptc: "PTC \u6A21\u5F0F",
+  minimal: "\u6781\u7B80\u6A21\u5F0F",
+  cordis: "\u521B\u9020\u6A21\u5F0F"
+};
+function modeLabel(api, modeId) {
+  const full = readPresetName(api, modeId) ?? BUILT_IN_MODE_NAMES[modeId] ?? modeId;
+  const label = full.replace("\u6A21\u5F0F", "").trim();
+  return label === "" ? full : label;
+}
+function composedName(api, modeId, packName) {
+  return `${modeLabel(api, modeId)}\xB7${packName}`;
 }
 function isComposedPresetId(presetId) {
   return presetId.startsWith(PRESET_ID_PREFIX);
@@ -696,7 +715,7 @@ function hasComposedPreset(presetId) {
   }
   return false;
 }
-async function pendingComposedMeta() {
+async function pendingComposedMeta(api) {
   const selections = await readComposeState();
   if (selections.length === 0) return /* @__PURE__ */ new Map();
   const document2 = await readPacks();
@@ -707,7 +726,7 @@ async function pendingComposedMeta() {
     if (pack === void 0) continue;
     const id13 = composedPresetId(selection.pack, selection.mode);
     if (hasComposedPreset(id13)) continue;
-    result.set(id13, { name: pack.name, description: pack.description });
+    result.set(id13, { name: composedName(api, selection.mode, pack.name), description: pack.description });
   }
   return result;
 }
@@ -718,17 +737,19 @@ async function ensureComposedPreset(api, modeId, pack, groups) {
     throw new Error(`\u65E0\u6CD5\u8BFB\u53D6\u6A21\u5F0F ${modeId} \u7684\u7EC4\u5408\u884C`);
   }
   const id13 = composedPresetId(pack.id, modeId);
+  const name = composedName(api, modeId, pack.name);
   const rows = composePackRows(modeRows, pack, groups);
   const registered = readPresetRows(api, id13);
   if (registered !== void 0) {
-    if (packRowSignature(registered) === packRowSignature(rows)) return id13;
+    const sameName = readPresetName(api, id13) === name;
+    if (sameName && packRowSignature(registered) === packRowSignature(rows)) return id13;
     await dropHostPreset(api, id13);
     composed.delete(key);
   }
   try {
     const dispose = await api.register({
       id: id13,
-      name: pack.name,
+      name,
       description: pack.description,
       order: PRESET_ORDER,
       plugins: rows
@@ -1136,10 +1157,15 @@ async function rebuildOnce(deps, presetId) {
   task.then(release, release);
   return task;
 }
+function currentDefaultPreset(api) {
+  const value = api.defaultId;
+  return typeof value === "string" && value !== "" ? value : void 0;
+}
 function guardMethod(method, original, deps) {
   const wrapped = async function(...args) {
-    const wanted = args[PRESET_ARG_INDEX[method]];
-    if (typeof wanted === "string" && isComposedPresetId(wanted)) {
+    const argument = args[PRESET_ARG_INDEX[method]];
+    const wanted = typeof argument === "string" ? argument : currentDefaultPreset(deps.api);
+    if (wanted !== void 0 && isComposedPresetId(wanted)) {
       try {
         await rebuildOnce(deps, wanted);
       } catch (error) {
@@ -1165,11 +1191,11 @@ function mergeRoster(result, meta) {
   if (missing.length === 0) return result;
   return { ...holder, presets: [...rows, ...missing] };
 }
-function guardList(original) {
+function guardList(original, api) {
   const wrapped = async function(...args) {
     const result = await original.apply(this, args);
     try {
-      return mergeRoster(result, await pendingComposedMeta());
+      return mergeRoster(result, await pendingComposedMeta(api));
     } catch (error) {
       console.error("[power-pack] \u8865\u9F50\u7EC4\u5408\u9884\u8BBE\u540D\u5355\u5931\u8D25:", error);
       return result;
@@ -1211,7 +1237,7 @@ function installLazyPresets(deps) {
   }
   const existing = Object.getOwnPropertyDescriptor(deps.api, listMethod);
   if (existing?.value?.[WRAPPED] === true) return;
-  attachMethod(deps.api, listMethod, guardList(deps.api[listMethod]));
+  attachMethod(deps.api, listMethod, guardList(deps.api[listMethod], deps.api));
 }
 
 // src/features/power-pack/host/prompt-overlay.ts
