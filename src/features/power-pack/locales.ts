@@ -30,6 +30,8 @@ export const powerPackLocales: FeatureLocales = {
     defaultBadge: '默认',
     // 设置默认技能包失败提示
     setDefaultFailed: '设置默认失败',
+    // 拖动排序后保存技能包顺序失败的提示
+    reorderFailed: '保存技能包顺序失败',
     // 保存按钮
     save: '保存',
     // 保存中的按钮文案
@@ -147,6 +149,8 @@ export const powerPackLocales: FeatureLocales = {
     defaultBadge: 'Default',
     // Failure when setting the default pack
     setDefaultFailed: 'Could not set default',
+    // Failure when saving the order produced by dragging cards
+    reorderFailed: 'Could not save pack order',
     // Save button
     save: 'Save',
     // Save-in-progress label

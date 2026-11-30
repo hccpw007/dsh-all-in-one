@@ -151,6 +151,34 @@ async function setDefaultPack(packId: string, host: HostContext): Promise<PowerP
 }
 
 /**
+ * 按给定顺序重排技能包列表。
+ *
+ * 顺序只影响卡片与新会话下拉的排列，不改变任何技能包的启用范围，
+ * 因此不必重建组合预设。
+ * @param ids 新的技能包 id 顺序
+ * @param host 宿主读取上下文
+ * @returns 重排后的完整负载
+ */
+async function reorderPacks(ids: string[], host: HostContext): Promise<PowerPacksPayload> {
+  const document = await readPacks()
+  const current = document.packs.map((pack) => pack.id)
+
+  // 新顺序必须恰好是现有集合的一个排列：缺项会让技能包从列表里消失，
+  // 重复项会挤掉另一张卡片，两种都要在落盘前拒绝
+  const isPermutation = ids.length === current.length
+    && new Set(ids).size === current.length
+    && ids.every((id) => current.includes(id))
+  if (!isPermutation) throw new Error('技能包顺序无效')
+
+  const byId = new Map(document.packs.map((pack) => [pack.id, pack]))
+  const reordered = ids.map((id) => byId.get(id))
+  document.packs = reordered.filter((pack): pack is PowerPack => pack !== undefined)
+  await writePacks(document)
+
+  return buildPayload(host)
+}
+
+/**
  * 组装隔离诊断：服务端按当前配置算出的屏蔽计划，用于排查「勾了但没生效」。
  * @param host 宿主读取上下文
  * @returns 全局工具名、能力分组与每个技能包的隔离计划
@@ -256,6 +284,15 @@ async function handleWrite(
     if (!isValidPackId(request.id)) throw new Error('技能包标识无效')
 
     return setDefaultPack(request.id, host)
+  }
+
+  if (request.action === 'reorder') {
+    // 客户端可能发出任意 JSON，先确认是字符串数组再交给重排逻辑
+    if (!Array.isArray(request.ids) || request.ids.some((id) => typeof id !== 'string')) {
+      throw new Error('技能包顺序无效')
+    }
+
+    return reorderPacks(request.ids, host)
   }
 
   const pack = normalizePack(request.pack)

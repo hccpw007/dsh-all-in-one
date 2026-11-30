@@ -127,6 +127,21 @@ export function setDefaultPowerPack(id: string): Promise<PowerPacksPayload> {
 }
 
 /**
+ * 按新顺序重排技能包列表。
+ * @param ids 新的技能包 id 顺序，必须与现有集合一致
+ * @returns 重排后的负载
+ */
+export function reorderPowerPacks(ids: string[]): Promise<PowerPacksPayload> {
+  const body: PowerPackWriteRequest = { action: 'reorder', ids }
+
+  return request<PowerPacksPayload>({
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+/**
  * 打开或关闭技能包总开关。
  * @param enabled 是否启用
  * @returns 保存后的负载

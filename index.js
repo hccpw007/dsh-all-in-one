@@ -1586,6 +1586,17 @@ async function setDefaultPack(packId, host) {
   await writePacks(document2);
   return buildPayload(host);
 }
+async function reorderPacks(ids, host) {
+  const document2 = await readPacks();
+  const current = document2.packs.map((pack) => pack.id);
+  const isPermutation = ids.length === current.length && new Set(ids).size === current.length && ids.every((id13) => current.includes(id13));
+  if (!isPermutation) throw new Error("\u6280\u80FD\u5305\u987A\u5E8F\u65E0\u6548");
+  const byId = new Map(document2.packs.map((pack) => [pack.id, pack]));
+  const reordered = ids.map((id13) => byId.get(id13));
+  document2.packs = reordered.filter((pack) => pack !== void 0);
+  await writePacks(document2);
+  return buildPayload(host);
+}
 async function buildDiagnostics(host) {
   const document2 = await readPacks();
   const groups = await listGlobalToolGroups(host.tools, host.profileDir);
@@ -1645,6 +1656,12 @@ async function handleWrite(request, api, host) {
   if (request.action === "setDefault") {
     if (!isValidPackId(request.id)) throw new Error("\u6280\u80FD\u5305\u6807\u8BC6\u65E0\u6548");
     return setDefaultPack(request.id, host);
+  }
+  if (request.action === "reorder") {
+    if (!Array.isArray(request.ids) || request.ids.some((id13) => typeof id13 !== "string")) {
+      throw new Error("\u6280\u80FD\u5305\u987A\u5E8F\u65E0\u6548");
+    }
+    return reorderPacks(request.ids, host);
   }
   const pack = normalizePack(request.pack);
   if (!pack) throw new Error("\u6280\u80FD\u5305\u5B9A\u4E49\u65E0\u6548");

@@ -115,11 +115,12 @@ export interface PowerPacksPayload {
   enabled: boolean
 }
 
-/** 保存、删除、设置默认、开关技能包或合成组合预设的请求体。 */
+/** 保存、删除、设置默认、调整顺序、开关技能包或合成组合预设的请求体。 */
 export type PowerPackWriteRequest =
   | { action: 'save'; pack: PowerPack }
   | { action: 'delete'; id: string }
   | { action: 'setDefault'; id: string }
+  | { action: 'reorder'; ids: string[] }
   | { action: 'setEnabled'; enabled: boolean }
   | { action: 'compose'; pack: string; mode: string }
 
