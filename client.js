@@ -6534,8 +6534,8 @@ window.__ModuleLoader__.load({
       zh: {
         // 开关标题：工作区菜单里是否提供「复制路径」
         title: "\u590D\u5236\u5DE5\u4F5C\u533A\u8DEF\u5F84",
-        // 开关用途说明：点明入口位置（右键与「更多」菜单）与结果（复制该项目的绝对路径）
-        description: "\u5DE5\u4F5C\u533A\u53F3\u952E\u4E0E\u300C\u66F4\u591A\u300D\u83DC\u5355\u91CC\u589E\u52A0\u300C\u590D\u5236\u8DEF\u5F84\u300D\uFF0C\u4E00\u952E\u590D\u5236\u8BE5\u9879\u76EE\u7684\u6587\u4EF6\u8DEF\u5F84\u3002",
+        // 开关用途说明：点明入口位置（右键与「更多」菜单）与结果（复制该项目的绝对路径）；控制在两行内
+        description: "\u5DE5\u4F5C\u533A\u53F3\u952E\u4E0E\u300C\u66F4\u591A\u300D\u83DC\u5355\u91CC\u4E00\u952E\u590D\u5236\u9879\u76EE\u8DEF\u5F84\u3002",
         // 菜单项文案：把该工作区的路径写入剪贴板
         copyPath: "\u590D\u5236\u8DEF\u5F84",
         // 复制成功后的提示
