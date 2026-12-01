@@ -2585,64 +2585,210 @@ __export(host_exports5, {
   inject: () => inject5
 });
 
-// src/features/delete-session/host/delete-session.ts
-import { readdir as readdir4, rm as rm3 } from "node:fs/promises";
-import { join as join10 } from "node:path";
+// src/features/delete-session/host/dispose-sweep.ts
+var SWEEP_TTL_MS = 6e4;
+var SWEEP_LIMIT = 200;
+function installDisposeSweep(ctx, resolveProjectionCache) {
+  const pending = /* @__PURE__ */ new Map();
+  const dropExpired = (now) => {
+    for (const [sessionId, entry] of pending) {
+      if (entry.expiresAt > now) continue;
+      pending.delete(sessionId);
+    }
+  };
+  const sweep = async (sessionId) => {
+    const cache3 = resolveProjectionCache();
+    if (cache3 === void 0) return;
+    try {
+      await cache3.forget(/* @__PURE__ */ new Set([sessionId]));
+    } catch (error) {
+      console.error("[delete-session] \u4F1A\u8BDD\u91CA\u653E\u540E\u8865\u6E05\u6295\u5F71\u7F13\u5B58\u5931\u8D25:", sessionId, error);
+    }
+  };
+  const off = ctx.on("session/disposed", (session) => {
+    const sessionId = session.id;
+    if (typeof sessionId !== "string" || !pending.has(sessionId)) return;
+    pending.delete(sessionId);
+    void sweep(sessionId);
+  });
+  return {
+    arm(sessionIds) {
+      const now = Date.now();
+      dropExpired(now);
+      for (const sessionId of sessionIds) {
+        pending.delete(sessionId);
+        pending.set(sessionId, { expiresAt: now + SWEEP_TTL_MS });
+      }
+      while (pending.size > SWEEP_LIMIT) {
+        const oldest = pending.keys().next();
+        if (oldest.done === true) break;
+        pending.delete(oldest.value);
+      }
+    },
+    dispose() {
+      off();
+      pending.clear();
+    }
+  };
+}
+
+// src/features/delete-session/host/projcache-store.ts
+import { unlink } from "node:fs/promises";
+import { join as join9 } from "node:path";
+var CACHE_DOMAIN = "session_projcache";
+var CACHE_TABLE = "sessions";
+var CACHE_DIRECTORY = ["storages", CACHE_DOMAIN, CACHE_TABLE];
+function projectionCacheDir(dshHome) {
+  return join9(dshHome, ...CACHE_DIRECTORY);
+}
+function isEnoent(error) {
+  return error.code === "ENOENT";
+}
+function candidateKeys(sessionId) {
+  const plainId = sessionId.replace(/^session-/, "");
+  return plainId === sessionId ? [sessionId] : [sessionId, plainId];
+}
+async function deleteThroughDomain(domain, sessionId) {
+  let removed = 0;
+  for (const key of candidateKeys(sessionId)) {
+    try {
+      if (await domain.table(CACHE_TABLE).delete(key)) removed += 1;
+    } catch (error) {
+      console.error("[delete-session] \u901A\u8FC7\u5B58\u50A8\u57DF\u5220\u9664\u6295\u5F71\u7F13\u5B58\u5931\u8D25:", key, error);
+      return -1;
+    }
+  }
+  return removed;
+}
+async function deleteThroughFiles(dshHome, sessionId) {
+  const dir = projectionCacheDir(dshHome);
+  let removed = 0;
+  for (const key of candidateKeys(sessionId)) {
+    try {
+      await unlink(join9(dir, `${key}.json`));
+      removed += 1;
+    } catch (error) {
+      if (isEnoent(error)) continue;
+      console.error("[delete-session] \u5220\u9664\u6295\u5F71\u7F13\u5B58\u6587\u4EF6\u5931\u8D25:", key, error);
+    }
+  }
+  return removed;
+}
+function createProjectionCacheStore(dshHome, resolveDomain) {
+  return {
+    async forget(sessionIds) {
+      const counts = /* @__PURE__ */ new Map();
+      await Promise.all(
+        [...sessionIds].map(async (sessionId) => {
+          const domain = resolveDomain();
+          let removed = domain === void 0 ? -1 : await deleteThroughDomain(domain, sessionId);
+          if (removed < 0) removed = await deleteThroughFiles(dshHome, sessionId);
+          if (removed > 0) counts.set(sessionId, removed);
+        })
+      );
+      return counts;
+    },
+    async forgetKeys(keys) {
+      if (keys.size === 0) return 0;
+      const wanted = [...keys];
+      const domain = resolveDomain();
+      if (domain !== void 0) {
+        try {
+          return await domain.table(CACHE_TABLE).deleteMany(wanted);
+        } catch (error) {
+          console.error("[delete-session] \u901A\u8FC7\u5B58\u50A8\u57DF\u6279\u91CF\u5220\u9664\u6295\u5F71\u7F13\u5B58\u5931\u8D25\uFF0C\u6539\u7528\u6587\u4EF6\u5220\u9664:", error);
+        }
+      }
+      const dir = projectionCacheDir(dshHome);
+      let removed = 0;
+      await Promise.all(
+        wanted.map(async (key) => {
+          try {
+            await unlink(join9(dir, `${key}.json`));
+            removed += 1;
+          } catch (error) {
+            if (isEnoent(error)) return;
+            console.error("[delete-session] \u5220\u9664\u6295\u5F71\u7F13\u5B58\u6587\u4EF6\u5931\u8D25:", key, error);
+          }
+        })
+      );
+      return removed;
+    }
+  };
+}
+
+// src/features/delete-session/host/cleanup.ts
+import { readdir as readdir4 } from "node:fs/promises";
+import { join as join11 } from "node:path";
 
 // src/features/delete-session/host/session-records.ts
 import { randomBytes as randomBytes3 } from "node:crypto";
-import { readFile as readFile6, rename as rename3, rm as rm2, stat as stat4, unlink, writeFile as writeFile3 } from "node:fs/promises";
-import { join as join9 } from "node:path";
+import { readFile as readFile6, rename as rename3, rm as rm2, stat as stat4, writeFile as writeFile3 } from "node:fs/promises";
+import { join as join10 } from "node:path";
 var WORKSPACE_STORAGE_PATH = ["storages", "workspace.json"];
 var GLOBAL_SESSION_LISTS = ["archivedSessionIds", "pinnedSessionIds"];
-function isEnoent(error) {
+var WORKSPACE_WRITE_ATTEMPTS = 2;
+function isEnoent2(error) {
   return error.code === "ENOENT";
 }
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function dropIds(value, sessionIds, counts) {
+function pruneSessionIds(value, shouldDrop, counts) {
   if (!Array.isArray(value)) return { list: value, removed: false };
   const next = [];
   let removed = false;
   for (const item of value) {
-    if (typeof item === "string" && sessionIds.has(item)) {
+    if (typeof item === "string" && shouldDrop(item)) {
       removed = true;
-      counts.set(item, (counts.get(item) ?? 0) + 1);
+      counts?.set(item, (counts.get(item) ?? 0) + 1);
       continue;
     }
     next.push(item);
   }
   return { list: next, removed };
 }
-async function forgetProjectionCaches(dshHome, sessionIds) {
-  const dir = join9(dshHome, "storages", "session_projcache", "sessions");
-  const counts = /* @__PURE__ */ new Map();
-  await Promise.all(
-    [...sessionIds].map(async (sessionId) => {
-      const plainId = sessionId.replace(/^session-/, "");
-      const candidates = /* @__PURE__ */ new Set([`${sessionId}.json`, `${plainId}.json`]);
-      for (const name of candidates) {
-        try {
-          await unlink(join9(dir, name));
-          counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
-        } catch (error) {
-          if (isEnoent(error)) continue;
-          console.error("[delete-session] \u5220\u9664\u6295\u5F71\u7F13\u5B58\u5931\u8D25:", name, error);
-        }
-      }
-    })
-  );
-  return counts;
+function pruneWorkspaceSessionIds(document2, shouldDrop, counts) {
+  let removed = 0;
+  const global = isRecord(document2["global"]) ? document2["global"] : void 0;
+  if (global !== void 0) {
+    for (const key of GLOBAL_SESSION_LISTS) {
+      const result = pruneSessionIds(global[key], shouldDrop, counts);
+      if (!result.removed) continue;
+      global[key] = result.list;
+      removed += 1;
+    }
+  }
+  const tables = isRecord(document2["tables"]) ? document2["tables"] : void 0;
+  const workspaces = tables !== void 0 && isRecord(tables["workspaces"]) ? tables["workspaces"] : void 0;
+  if (workspaces !== void 0) {
+    for (const record of Object.values(workspaces)) {
+      if (!isRecord(record)) continue;
+      const result = pruneSessionIds(record["sessionIds"], shouldDrop, counts);
+      if (!result.removed) continue;
+      record["sessionIds"] = result.list;
+      removed += 1;
+    }
+  }
+  return removed;
 }
 async function forgetWorkspaceAccounts(dshHome, sessionIds) {
+  const file = join10(dshHome, ...WORKSPACE_STORAGE_PATH);
+  const shouldDrop = (sessionId) => sessionIds.has(sessionId);
+  for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
+    const counts = await rewriteWorkspace(file, shouldDrop);
+    if (counts !== void 0) return counts;
+  }
+  console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u8FDE\u7EED\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u672C\u6B21\u6E05\u7406\u672A\u751F\u6548:", file);
+  return /* @__PURE__ */ new Map();
+}
+async function rewriteWorkspace(file, shouldDrop) {
   const counts = /* @__PURE__ */ new Map();
-  const file = join9(dshHome, ...WORKSPACE_STORAGE_PATH);
   let before;
   try {
     before = await stat4(file);
   } catch (error) {
-    if (isEnoent(error)) return counts;
+    if (isEnoent2(error)) return counts;
     console.error("[delete-session] \u8BFB\u53D6\u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u72B6\u6001\u5931\u8D25:", error);
     throw error;
   }
@@ -2657,28 +2803,7 @@ async function forgetWorkspaceAccounts(dshHome, sessionIds) {
     console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u7ED3\u6784\u4E0D\u662F\u5BF9\u8C61\uFF0C\u8DF3\u8FC7\u6E05\u7406:", file);
     return counts;
   }
-  let removed = 0;
-  const global = isRecord(document2["global"]) ? document2["global"] : void 0;
-  if (global !== void 0) {
-    for (const key of GLOBAL_SESSION_LISTS) {
-      const result = dropIds(global[key], sessionIds, counts);
-      if (!result.removed) continue;
-      global[key] = result.list;
-      removed += 1;
-    }
-  }
-  const tables = isRecord(document2["tables"]) ? document2["tables"] : void 0;
-  const workspaces = tables !== void 0 && isRecord(tables["workspaces"]) ? tables["workspaces"] : void 0;
-  if (workspaces !== void 0) {
-    for (const record of Object.values(workspaces)) {
-      if (!isRecord(record)) continue;
-      const result = dropIds(record["sessionIds"], sessionIds, counts);
-      if (!result.removed) continue;
-      record["sessionIds"] = result.list;
-      removed += 1;
-    }
-  }
-  if (removed === 0) return counts;
+  if (pruneWorkspaceSessionIds(document2, shouldDrop, counts) === 0) return counts;
   const temporary = `${file}.${process.pid}.${randomBytes3(4).toString("hex")}.tmp`;
   try {
     await writeFile3(temporary, `${JSON.stringify(document2, null, 2)}
@@ -2688,20 +2813,51 @@ async function forgetWorkspaceAccounts(dshHome, sessionIds) {
     });
     const latest = await stat4(file);
     if (latest.mtimeMs !== before.mtimeMs || latest.size !== before.size) {
-      console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u521A\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u8DF3\u8FC7\u672C\u6B21\u6E05\u7406:", file);
+      console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u521A\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u91CD\u8BD5\u672C\u6B21\u6E05\u7406:", file);
       await rm2(temporary, { force: true });
-      return /* @__PURE__ */ new Map();
+      return void 0;
     }
     await rename3(temporary, file);
   } catch (error) {
     console.error("[delete-session] \u5199\u56DE\u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u5931\u8D25:", file, error);
     await rm2(temporary, { force: true });
-    return /* @__PURE__ */ new Map();
+    return void 0;
+  }
+  const remaining = await countSurvivingIds(file, shouldDrop);
+  if (remaining > 0) {
+    console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u4ECD\u4FDD\u7559", remaining, "\u4E2A\u5DF2\u5220\u4F1A\u8BDD id\uFF0C\u91CD\u8BD5:", file);
+    return void 0;
   }
   return counts;
 }
-async function forgetSessionRecordsBatch(dshHome, sessionIds) {
-  const caches2 = await forgetProjectionCaches(dshHome, sessionIds);
+async function countSurvivingIds(file, shouldDrop) {
+  let document2;
+  try {
+    document2 = JSON.parse(await readFile6(file, "utf8"));
+  } catch (error) {
+    console.error("[delete-session] \u56DE\u8BFB\u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u5931\u8D25:", file, error);
+    return 0;
+  }
+  if (!isRecord(document2)) return 0;
+  let surviving = 0;
+  const global = isRecord(document2["global"]) ? document2["global"] : void 0;
+  const tables = isRecord(document2["tables"]) ? document2["tables"] : void 0;
+  const workspaces = tables !== void 0 && isRecord(tables["workspaces"]) ? tables["workspaces"] : void 0;
+  for (const key of GLOBAL_SESSION_LISTS) {
+    const list = global?.[key];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) if (typeof item === "string" && shouldDrop(item)) surviving += 1;
+  }
+  if (workspaces !== void 0) {
+    for (const record of Object.values(workspaces)) {
+      if (!isRecord(record) || !Array.isArray(record["sessionIds"])) continue;
+      for (const item of record["sessionIds"]) if (typeof item === "string" && shouldDrop(item)) surviving += 1;
+    }
+  }
+  return surviving;
+}
+async function forgetSessionRecordsBatch(dshHome, sessionIds, projectionCache) {
+  const caches2 = projectionCache === void 0 ? /* @__PURE__ */ new Map() : await projectionCache.forget(sessionIds);
   let accounts = /* @__PURE__ */ new Map();
   try {
     accounts = await forgetWorkspaceAccounts(dshHome, sessionIds);
@@ -2714,14 +2870,101 @@ async function forgetSessionRecordsBatch(dshHome, sessionIds) {
   }
   return merged;
 }
-async function forgetSessionRecords(dshHome, sessionId) {
-  const counts = await forgetSessionRecordsBatch(dshHome, /* @__PURE__ */ new Set([sessionId]));
+async function forgetSessionRecords(dshHome, sessionId, projectionCache) {
+  const counts = await forgetSessionRecordsBatch(dshHome, /* @__PURE__ */ new Set([sessionId]), projectionCache);
   return counts.get(sessionId) ?? 0;
 }
 
+// src/features/delete-session/host/cleanup.ts
+var SESSIONS_ROOT = "sessions";
+function normalizeSessionId(sessionId) {
+  return sessionId.replace(/^session-/, "");
+}
+function isEnoent3(error) {
+  return error.code === "ENOENT";
+}
+async function listStoredSessionIds(dshHome) {
+  const root = join11(dshHome, SESSIONS_ROOT);
+  const ids = /* @__PURE__ */ new Set();
+  let projects;
+  try {
+    projects = await readdir4(root, { withFileTypes: true });
+  } catch (error) {
+    if (isEnoent3(error)) return ids;
+    console.error("[delete-session] \u679A\u4E3E\u4F1A\u8BDD\u6839\u76EE\u5F55\u5931\u8D25:", error);
+    throw error;
+  }
+  for (const project of projects) {
+    if (!project.isDirectory()) continue;
+    try {
+      const entries = await readdir4(join11(root, project.name), { withFileTypes: true });
+      for (const entry of entries) {
+        if (entry.isDirectory() || entry.isSymbolicLink()) ids.add(entry.name);
+      }
+    } catch (error) {
+      if (isEnoent3(error)) continue;
+      console.error("[delete-session] \u8BFB\u53D6\u4F1A\u8BDD\u9879\u76EE\u76EE\u5F55\u5931\u8D25\uFF0C\u8DF3\u8FC7\u8BE5\u9879\u76EE:", project.name, error);
+    }
+  }
+  return ids;
+}
+async function listProjectionKeys(dshHome) {
+  try {
+    const entries = await readdir4(projectionCacheDir(dshHome), { withFileTypes: true });
+    return entries.filter((entry) => entry.isFile() && entry.name.endsWith(".json")).map((entry) => entry.name.slice(0, -".json".length));
+  } catch (error) {
+    if (isEnoent3(error)) return [];
+    console.error("[delete-session] \u8BFB\u53D6\u6295\u5F71\u7F13\u5B58\u76EE\u5F55\u5931\u8D25:", error);
+    throw error;
+  }
+}
+async function pruneWorkspaceGhosts(dshHome, knownIds) {
+  const file = join11(dshHome, ...WORKSPACE_STORAGE_PATH);
+  const known = new Set([...knownIds].map(normalizeSessionId));
+  const shouldDrop = (sessionId) => !known.has(normalizeSessionId(sessionId));
+  for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
+    const counts = await rewriteWorkspace(file, shouldDrop);
+    if (counts === void 0) continue;
+    let removed = 0;
+    for (const count of counts.values()) removed += count;
+    return removed;
+  }
+  console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u8FDE\u7EED\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u672C\u6B21\u6B8B\u7559\u6E05\u7406\u672A\u751F\u6548:", file);
+  return 0;
+}
+async function cleanupResiduals(dshHome, projectionCache) {
+  const startedAt = performance.now();
+  const knownIds = await listStoredSessionIds(dshHome);
+  const known = new Set([...knownIds].map(normalizeSessionId));
+  const keys = await listProjectionKeys(dshHome);
+  const orphans = keys.filter((key) => !known.has(normalizeSessionId(key)));
+  const projectionRecords = await projectionCache.forgetKeys(new Set(orphans));
+  const workspaceIds = await pruneWorkspaceGhosts(dshHome, knownIds);
+  logPerf("cleanupResiduals", startedAt, {
+    sessions: knownIds.size,
+    cacheRecords: keys.length,
+    projectionRecords,
+    workspaceIds
+  });
+  console.info(
+    "[delete-session] \u6B8B\u7559\u6E05\u7406\u5B8C\u6210: \u4F1A\u8BDD",
+    knownIds.size,
+    "| \u6E05\u7406\u7F13\u5B58",
+    projectionRecords,
+    "/",
+    keys.length,
+    "| \u6E05\u7406\u5DE5\u4F5C\u533A id",
+    workspaceIds
+  );
+  return { projectionRecords, workspaceIds, sessions: knownIds.size, cacheRecords: keys.length };
+}
+
 // src/features/delete-session/host/delete-session.ts
+import { readdir as readdir5, rm as rm3 } from "node:fs/promises";
+import { join as join12 } from "node:path";
 var MAX_SESSION_ID_LENGTH = 200;
 var REMOVE_CONCURRENCY = 6;
+var NO_HOST_SERVICES = {};
 function isValidSessionId(value) {
   if (typeof value !== "string") return false;
   if (value.length === 0 || value.length > MAX_SESSION_ID_LENGTH) return false;
@@ -2744,13 +2987,13 @@ async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 async function listSessionDirs(sessionIds) {
-  const root = join10(resolveDshHome(), "sessions");
+  const root = join12(resolveDshHome(), "sessions");
   const found = /* @__PURE__ */ new Map();
   if (sessionIds.size === 0) return found;
   let projects;
   try {
-    const entries = await readdir4(root, { withFileTypes: true });
-    projects = entries.filter((entry) => entry.isDirectory()).map((entry) => join10(root, entry.name));
+    const entries = await readdir5(root, { withFileTypes: true });
+    projects = entries.filter((entry) => entry.isDirectory()).map((entry) => join12(root, entry.name));
   } catch (error) {
     console.error("[delete-session] \u679A\u4E3E\u4F1A\u8BDD\u6839\u76EE\u5F55\u5931\u8D25:", error);
     throw error;
@@ -2758,7 +3001,7 @@ async function listSessionDirs(sessionIds) {
   await mapWithConcurrency(projects, REMOVE_CONCURRENCY, async (project) => {
     let entries = [];
     try {
-      entries = await readdir4(project, { withFileTypes: true });
+      entries = await readdir5(project, { withFileTypes: true });
     } catch (error) {
       if (error.code === "ENOENT") return;
       console.error("[delete-session] \u8BFB\u53D6\u9879\u76EE\u76EE\u5F55\u5931\u8D25\uFF0C\u8DF3\u8FC7\u8BE5\u9879\u76EE:", project, error);
@@ -2767,14 +3010,30 @@ async function listSessionDirs(sessionIds) {
       if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
       if (!sessionIds.has(entry.name)) continue;
       const list = found.get(entry.name) ?? [];
-      list.push(join10(project, entry.name));
+      list.push(join12(project, entry.name));
       found.set(entry.name, list);
     }
   });
   return found;
 }
-async function deleteStoredSession(sessionId) {
+async function flushLiveSession(sessions, sessionId) {
+  if (sessions === void 0) return false;
+  const session = sessions.get(sessionId);
+  if (session === void 0) return false;
+  const flush = sessions.flush;
+  if (flush === void 0) return false;
+  try {
+    await flush.call(sessions, session);
+    return true;
+  } catch (error) {
+    console.error("[delete-session] \u4F1A\u8BDD\u5237\u76D8\u5931\u8D25\uFF0C\u6309\u78C1\u76D8\u73B0\u72B6\u7EE7\u7EED\u5220\u9664:", sessionId, error);
+    return false;
+  }
+}
+async function deleteStoredSession(sessionId, resolveServices = () => NO_HOST_SERVICES) {
   const startedAt = performance.now();
+  const services = resolveServices();
+  await flushLiveSession(services.sessions, sessionId);
   const dirs = (await listSessionDirs(/* @__PURE__ */ new Set([sessionId]))).get(sessionId) ?? [];
   for (const dir of dirs) {
     try {
@@ -2786,7 +3045,7 @@ async function deleteStoredSession(sessionId) {
   }
   let records = 0;
   try {
-    records = await forgetSessionRecords(resolveDshHome(), sessionId);
+    records = await forgetSessionRecords(resolveDshHome(), sessionId, services.projectionCache);
   } catch (error) {
     console.error("[delete-session] \u6E05\u7406\u4F1A\u8BDD\u6D3E\u751F\u8BB0\u5F55\u5931\u8D25:", sessionId, error);
   }
@@ -2794,9 +3053,11 @@ async function deleteStoredSession(sessionId) {
   if (dirs.length > 0) console.info("[delete-session] \u5DF2\u5220\u9664\u4F1A\u8BDD:", sessionId, dirs.length, records);
   return { directories: dirs.length, records };
 }
-async function deleteStoredSessions(sessionIds) {
+async function deleteStoredSessions(sessionIds, resolveServices = () => NO_HOST_SERVICES) {
   const startedAt = performance.now();
+  const services = resolveServices();
   const wanted = [...new Set(sessionIds)];
+  await mapWithConcurrency(wanted, REMOVE_CONCURRENCY, (sessionId) => flushLiveSession(services.sessions, sessionId));
   const dirsById = await listSessionDirs(new Set(wanted));
   const failures = /* @__PURE__ */ new Map();
   await mapWithConcurrency(wanted, REMOVE_CONCURRENCY, async (sessionId) => {
@@ -2813,7 +3074,7 @@ async function deleteStoredSessions(sessionIds) {
   const removable = wanted.filter((sessionId) => !failures.has(sessionId));
   let records = /* @__PURE__ */ new Map();
   try {
-    records = await forgetSessionRecordsBatch(resolveDshHome(), new Set(removable));
+    records = await forgetSessionRecordsBatch(resolveDshHome(), new Set(removable), services.projectionCache);
   } catch (error) {
     console.error("[delete-session] \u6279\u91CF\u6E05\u7406\u4F1A\u8BDD\u6D3E\u751F\u8BB0\u5F55\u5931\u8D25:", error);
   }
@@ -2840,9 +3101,24 @@ async function deleteStoredSessions(sessionIds) {
 // src/features/delete-session/host/routes.ts
 var ROUTE_PATH4 = "/dsh-all-in-one/sessions";
 var BATCH_PATH = "/dsh-all-in-one/sessions/batch";
+var CLEANUP_PATH = "/dsh-all-in-one/sessions/cleanup";
 var MAX_BODY_BYTES2 = 8 * 1024;
 var MAX_BATCH_BODY_BYTES = 256 * 1024;
 var MAX_BATCH_SIZE = 1e3;
+function resolveSessionStore(ctx) {
+  return ctx.get("sessions");
+}
+function resolveStorageDomain(ctx) {
+  return ctx.get("storageDomain");
+}
+function resolveRuntime(ctx) {
+  const domain = resolveStorageDomain(ctx);
+  const projectionCache = createProjectionCacheStore(
+    resolveDshHome(),
+    () => domain?.get("session_projcache")
+  );
+  return { services: { sessions: resolveSessionStore(ctx), projectionCache }, projectionCache };
+}
 function readSessionId(body) {
   if (typeof body !== "object" || body === null) return void 0;
   const candidate = body.sessionId;
@@ -2855,7 +3131,7 @@ function readSessionIds(body) {
   if (candidate.length > MAX_BATCH_SIZE) return void 0;
   return candidate.every(isValidSessionId) ? candidate : void 0;
 }
-function installDeleteSessionRoutes(webServer) {
+function installDeleteSessionRoutes(ctx, webServer, sweep) {
   return webServer.register({
     kind: "prefix",
     path: ROUTE_PATH4,
@@ -2871,6 +3147,11 @@ function installDeleteSessionRoutes(webServer) {
           return;
         }
         const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+        const runtime = resolveRuntime(ctx);
+        if (pathname === CLEANUP_PATH) {
+          sendJson(response, 200, await cleanupResiduals(resolveDshHome(), runtime.projectionCache));
+          return;
+        }
         if (pathname === BATCH_PATH) {
           const body2 = await readJsonBody(request, MAX_BATCH_BODY_BYTES);
           if (!body2.ok) {
@@ -2882,7 +3163,9 @@ function installDeleteSessionRoutes(webServer) {
             sendJson(response, 400, { error: "\u4F1A\u8BDD\u6807\u8BC6\u5217\u8868\u4E0D\u5408\u6CD5" });
             return;
           }
-          sendJson(response, 200, await deleteStoredSessions(sessionIds));
+          sweep.arm(sessionIds);
+          const report2 = await deleteStoredSessions(sessionIds, () => runtime.services);
+          sendJson(response, 200, report2);
           return;
         }
         const body = await readJsonBody(request, MAX_BODY_BYTES2);
@@ -2895,7 +3178,8 @@ function installDeleteSessionRoutes(webServer) {
           sendJson(response, 400, { error: "\u4F1A\u8BDD\u6807\u8BC6\u4E0D\u5408\u6CD5" });
           return;
         }
-        const report = await deleteStoredSession(sessionId);
+        sweep.arm([sessionId]);
+        const report = await deleteStoredSession(sessionId, () => runtime.services);
         if (report.directories === 0 && report.records === 0) {
           sendJson(response, 404, { error: "\u4F1A\u8BDD\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u5220\u9664" });
           return;
@@ -2920,7 +3204,15 @@ function apply5(ctx) {
     console.error("[delete-session] \u672A\u53D6\u5F97 webServer \u670D\u52A1\uFF0C\u5220\u9664\u4F1A\u8BDD\u63A5\u53E3\u4E0D\u4F1A\u6CE8\u518C");
     return;
   }
-  ctx.effect(() => installDeleteSessionRoutes(webServer), "delete-session: routes");
+  const sweep = installDisposeSweep(ctx, () => {
+    const domain = ctx.get("storageDomain");
+    return createProjectionCacheStore(resolveDshHome(), () => domain?.get("session_projcache"));
+  });
+  ctx.effect(() => () => sweep.dispose(), "delete-session: dispose sweep");
+  ctx.effect(
+    () => installDeleteSessionRoutes(ctx, webServer, sweep),
+    "delete-session: routes"
+  );
 }
 
 // src/features/clear-session/host.ts
@@ -3012,14 +3304,14 @@ function resolveSessionDirectory(agent) {
 }
 
 // src/features/project-memory/host/settings.ts
-import { join as join11 } from "node:path";
+import { join as join13 } from "node:path";
 
 // src/common/json-settings.ts
 import { randomBytes as randomBytes4 } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname as dirname4 } from "node:path";
 var EXTERNAL_RECHECK_MS = 3e4;
-function isEnoent2(error) {
+function isEnoent4(error) {
   return error.code === "ENOENT";
 }
 function createJsonSettingsStore(options) {
@@ -3031,7 +3323,7 @@ function createJsonSettingsStore(options) {
       const value = options.normalize(JSON.parse(readFileSync(file, "utf8")));
       return { mtimeMs: info.mtimeMs, size: info.size, value, checkedAt: Date.now() };
     } catch (error) {
-      if (!isEnoent2(error)) {
+      if (!isEnoent4(error)) {
         console.error(`${options.label} \u8BFB\u53D6\u8BBE\u7F6E\u5931\u8D25:`, file, error);
       }
       return { mtimeMs: 0, size: 0, value: options.defaults(), checkedAt: Date.now() };
@@ -3048,7 +3340,7 @@ function createJsonSettingsStore(options) {
         return cache3.value;
       }
     } catch (error) {
-      if (isEnoent2(error)) {
+      if (isEnoent4(error)) {
         cache3 = { mtimeMs: 0, size: 0, value: options.defaults(), checkedAt: now };
         return cache3.value;
       }
@@ -3084,7 +3376,7 @@ function createJsonSettingsStore(options) {
 // src/features/project-memory/host/settings.ts
 var DEFAULT_SETTINGS = { enabled: false, askBeforeSave: true, root: "" };
 function memorySettingsFile() {
-  return join11(resolveDshHome(), "all-in-one", "project-memory.json");
+  return join13(resolveDshHome(), "all-in-one", "project-memory.json");
 }
 function normalizeSettings(value) {
   if (typeof value !== "object" || value === null) return { ...DEFAULT_SETTINGS };
@@ -3111,22 +3403,22 @@ function writeMemorySettings(next) {
 
 // src/features/project-memory/host/paths.ts
 import { homedir as homedir4 } from "node:os";
-import { isAbsolute as isAbsolute3, join as join12, resolve as resolve2 } from "node:path";
+import { isAbsolute as isAbsolute3, join as join14, resolve as resolve2 } from "node:path";
 var MEMORY_INDEX_FILE = "MEMORY.md";
 function defaultMemoryRoot() {
-  return join12(resolveDshHome(), "all-in-one", "projects");
+  return join14(resolveDshHome(), "all-in-one", "projects");
 }
 function resolveMemoryRoot(root) {
   const trimmed = root.trim();
   if (trimmed === "") return defaultMemoryRoot();
-  const expanded = trimmed === "~" ? homedir4() : trimmed.startsWith("~/") ? join12(homedir4(), trimmed.slice(2)) : trimmed;
+  const expanded = trimmed === "~" ? homedir4() : trimmed.startsWith("~/") ? join14(homedir4(), trimmed.slice(2)) : trimmed;
   return isAbsolute3(expanded) ? resolve2(expanded) : void 0;
 }
 function projectSlug(directory) {
   return resolve2(directory).replace(/[^A-Za-z0-9]/g, "-");
 }
 function projectMemoryDir(root, projectDirectory) {
-  return join12(root, projectSlug(projectDirectory), "memory");
+  return join14(root, projectSlug(projectDirectory), "memory");
 }
 
 // src/features/project-memory/host/state.ts
@@ -3143,7 +3435,7 @@ function memoryDirForSession(projectDirectory) {
 
 // src/features/project-memory/host/store.ts
 import { mkdirSync as mkdirSync2, readdirSync, readFileSync as readFileSync2, renameSync as renameSync2, statSync as statSync2, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
-import { join as join13 } from "node:path";
+import { join as join15 } from "node:path";
 var MEMORY_TYPES = ["user", "feedback", "project", "reference"];
 var MEMORY_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 function isValidMemoryName(name) {
@@ -3154,7 +3446,7 @@ function ensureMemoryDir(dir) {
 }
 function readMemoryIndex(dir) {
   try {
-    return readFileSync2(join13(dir, MEMORY_INDEX_FILE), "utf8");
+    return readFileSync2(join15(dir, MEMORY_INDEX_FILE), "utf8");
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.error("[project-memory] \u8BFB\u53D6\u8BB0\u5FC6\u7D22\u5F15\u5931\u8D25:", dir, error);
@@ -3163,7 +3455,7 @@ function readMemoryIndex(dir) {
   }
 }
 function writeMemoryIndex(dir, text) {
-  const file = join13(dir, MEMORY_INDEX_FILE);
+  const file = join15(dir, MEMORY_INDEX_FILE);
   const temp = `${file}.tmp`;
   try {
     writeFileSync2(temp, text, "utf8");
@@ -3211,7 +3503,7 @@ function readMemories(dir) {
   const entries = [];
   for (const file of listMemoryFiles(dir)) {
     try {
-      entries.push(parseMemoryFile(file, readFileSync2(join13(dir, file), "utf8")));
+      entries.push(parseMemoryFile(file, readFileSync2(join15(dir, file), "utf8")));
     } catch (error) {
       console.error("[project-memory] \u8BFB\u53D6\u8BB0\u5FC6\u6587\u4EF6\u5931\u8D25:", file, error);
     }
@@ -3222,7 +3514,7 @@ function readMemory(dir, name) {
   if (!isValidMemoryName(name)) return void 0;
   const file = `${name}.md`;
   try {
-    return parseMemoryFile(file, readFileSync2(join13(dir, file), "utf8"));
+    return parseMemoryFile(file, readFileSync2(join15(dir, file), "utf8"));
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.error("[project-memory] \u8BFB\u53D6\u8BB0\u5FC6\u5931\u8D25:", file, error);
@@ -3260,7 +3552,7 @@ function preservedFrontmatter(dir, name) {
   const result = { before: [], after: [] };
   let text;
   try {
-    text = readFileSync2(join13(dir, `${name}.md`), "utf8");
+    text = readFileSync2(join15(dir, `${name}.md`), "utf8");
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.error("[project-memory] \u8BFB\u53D6\u5F85\u66F4\u65B0\u8BB0\u5FC6\u5931\u8D25:", name, error);
@@ -3297,7 +3589,7 @@ function writeMemory(dir, input) {
   const type = input.type ?? "project";
   if (!MEMORY_TYPES.includes(type)) throw new Error(`\u8BB0\u5FC6\u7C7B\u578B\u4E0D\u5408\u6CD5\uFF1A${type}`);
   ensureMemoryDir(dir);
-  const file = join13(dir, `${input.name}.md`);
+  const file = join15(dir, `${input.name}.md`);
   const preserved = preservedFrontmatter(dir, input.name);
   const text = [
     "---",
@@ -3325,7 +3617,7 @@ function writeMemory(dir, input) {
 }
 function deleteMemory(dir, name) {
   if (!isValidMemoryName(name)) return false;
-  const file = join13(dir, `${name}.md`);
+  const file = join15(dir, `${name}.md`);
   try {
     unlinkSync(file);
   } catch (error) {
@@ -3371,7 +3663,7 @@ function renderMemoryIndex(dir, index) {
 }
 function memoryIndexFingerprint(dir) {
   try {
-    const index = statSync2(join13(dir, MEMORY_INDEX_FILE));
+    const index = statSync2(join15(dir, MEMORY_INDEX_FILE));
     return `${dir}|${index.mtimeMs}|${index.size}`;
   } catch (error) {
     if (error.code !== "ENOENT") {
@@ -3745,7 +4037,7 @@ __export(host_exports8, {
 });
 
 // src/features/auto-compact/host/settings.ts
-import { join as join14 } from "node:path";
+import { join as join16 } from "node:path";
 var DEFAULT_SETTINGS2 = {
   enabled: false,
   thresholdPercent: 70,
@@ -3755,7 +4047,7 @@ var MIN_PERCENT = 1;
 var MIN_THRESHOLD_PERCENT = MIN_PERCENT + 1;
 var MAX_PERCENT = 100;
 function autoCompactSettingsFile() {
-  return join14(resolveDshHome(), "all-in-one", "auto-compact.json");
+  return join16(resolveDshHome(), "all-in-one", "auto-compact.json");
 }
 function normalizePercent(value, fallback, minimum = MIN_PERCENT) {
   const parsed = typeof value === "number" ? value : Number.NaN;
@@ -4093,20 +4385,20 @@ import { basename as basename2 } from "node:path";
 // src/features/desktop-cookie/host/cleanup.ts
 import { existsSync } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { join as join15 } from "node:path";
+import { join as join17 } from "node:path";
 var COOKIE_FILE_NAME = "Cookies";
 var AUTH_COOKIE_PREFIX = "dsh-auth-";
 var AUTH_COOKIE_HOST = "127.0.0.1";
 var DELETE_CHUNK_SIZE = 200;
 function desktopUserDataDir() {
-  if (process.platform === "darwin") return join15(homedir5(), "Library", "Application Support");
+  if (process.platform === "darwin") return join17(homedir5(), "Library", "Application Support");
   if (process.platform === "win32") {
-    return process.env.APPDATA ?? join15(homedir5(), "AppData", "Roaming");
+    return process.env.APPDATA ?? join17(homedir5(), "AppData", "Roaming");
   }
-  return process.env.XDG_CONFIG_HOME ?? join15(homedir5(), ".config");
+  return process.env.XDG_CONFIG_HOME ?? join17(homedir5(), ".config");
 }
 function desktopCookiesFile() {
-  return join15(desktopUserDataDir(), "@deepseek-ai", "dsh-desktop", COOKIE_FILE_NAME);
+  return join17(desktopUserDataDir(), "@deepseek-ai", "dsh-desktop", COOKIE_FILE_NAME);
 }
 function loadSqlite() {
   try {
@@ -4183,7 +4475,7 @@ function cleanupAuthCookies(settings) {
 }
 
 // src/features/desktop-cookie/host/settings.ts
-import { join as join16 } from "node:path";
+import { join as join18 } from "node:path";
 var DEFAULT_SETTINGS3 = {
   enabled: true,
   threshold: 3,
@@ -4193,7 +4485,7 @@ var MIN_THRESHOLD = 1;
 var MIN_RETAIN = 0;
 var MAX_THRESHOLD = 100;
 function desktopCookieSettingsFile() {
-  return join16(resolveDshHome(), "all-in-one", "desktop-cookie.json");
+  return join18(resolveDshHome(), "all-in-one", "desktop-cookie.json");
 }
 function normalizeCount(value, fallback, minimum = MIN_THRESHOLD) {
   const parsed = typeof value === "number" ? value : Number.NaN;
@@ -4317,14 +4609,14 @@ __export(host_exports10, {
 });
 
 // src/features/auto-run/host/settings.ts
-import { join as join17 } from "node:path";
+import { join as join19 } from "node:path";
 var MAX_SESSIONS = 200;
 var MAX_WORKSPACES = 100;
 function createDefaultSettings() {
   return { sessions: {}, workspaces: {}, defaultMode: "off", lastEnabled: false, lastPrunedAt: 0 };
 }
 function autoRunSettingsFile() {
-  return join17(resolveDshHome(), "all-in-one", "auto-run.json");
+  return join19(resolveDshHome(), "all-in-one", "auto-run.json");
 }
 function readDefaultMode(value) {
   if (value === "on" || value === "last" || value === "workspace") return value;
@@ -4593,8 +4885,8 @@ function installAutoRunPrompt(ctx) {
 }
 
 // src/features/auto-run/host/prune.ts
-import { readdir as readdir5, readFile as readFile7 } from "node:fs/promises";
-import { join as join18 } from "node:path";
+import { readdir as readdir6, readFile as readFile7 } from "node:fs/promises";
+import { join as join20 } from "node:path";
 var PRUNE_INTERVAL_MS = 7 * 24 * 60 * 60 * 1e3;
 var START_DELAY_MS = 3e4;
 var SESSION_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -4602,12 +4894,12 @@ function isSessionId(name) {
   return name.startsWith("session-") || SESSION_UUID_PATTERN.test(name);
 }
 async function listExistingSessionIds() {
-  const root = join18(resolveDshHome(), "sessions");
+  const root = join20(resolveDshHome(), "sessions");
   try {
-    const groups = await readdir5(root, { withFileTypes: true });
+    const groups = await readdir6(root, { withFileTypes: true });
     const ids = /* @__PURE__ */ new Set();
     const nested = await Promise.all(
-      groups.filter((group) => group.isDirectory()).map((group) => readdir5(join18(root, group.name), { withFileTypes: true }))
+      groups.filter((group) => group.isDirectory()).map((group) => readdir6(join20(root, group.name), { withFileTypes: true }))
     );
     for (const group of groups) {
       if (group.isDirectory() && isSessionId(group.name)) ids.add(group.name);
@@ -4624,7 +4916,7 @@ async function listExistingSessionIds() {
   }
 }
 async function listExistingWorkspaceIds() {
-  const file = join18(resolveDshHome(), "storages", "workspace.json");
+  const file = join20(resolveDshHome(), "storages", "workspace.json");
   try {
     const parsed = JSON.parse(await readFile7(file, "utf8"));
     const global = parsed.global;

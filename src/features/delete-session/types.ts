@@ -30,6 +30,18 @@ export interface DeleteSessionsResponse {
   failed: Array<{ sessionId: string; error: string }>
 }
 
+/** 残留清理结果：字段与宿主清理报告同形，便于界面直接展示数量。 */
+export interface CleanupResidualsResponse {
+  /** 删掉的投影缓存记录数。 */
+  projectionRecords: number
+  /** 从工作区注册表里摘掉的 id 项数。 */
+  workspaceIds: number
+  /** 扫描到的现存会话目录数。 */
+  sessions: number
+  /** 扫描到的投影缓存记录数。 */
+  cacheRecords: number
+}
+
 /** 一条会话当前能不能删：运行中与会话列表的判定都由宿主列表快照给出。 */
 export interface SessionDeletableState {
   /** 该会话的 Agent 是否正在执行任务；运行中的会话不能删除。 */

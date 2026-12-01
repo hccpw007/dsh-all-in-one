@@ -19,6 +19,8 @@ import type { Dirent } from 'node:fs'
 
 import { resolveDshHome } from '../../../common/dsh-home'
 import { logPerf } from '../../../common/perf'
+import type { SessionStoreApi } from '../../../types/host'
+import type { ProjectionCacheStore } from './projcache-store'
 import { forgetSessionRecords, forgetSessionRecordsBatch } from './session-records'
 
 /** 会话标识的长度上限：宿主实际远小于此，限制只用于挡掉超长请求。 */
@@ -26,6 +28,21 @@ const MAX_SESSION_ID_LENGTH = 200
 
 /** 批量删除目录时的并发上限：磁盘删除是 I/O 密集操作，并发过高反而互相拖慢。 */
 const REMOVE_CONCURRENCY = 6
+
+/**
+ * 删除流程可用的宿主能力。
+ *
+ * 都在调用时惰性解析：宿主服务可能晚于本插件就绪，缓存一次会让后续删除拿不到能力。
+ */
+export interface DeleteSessionHostServices {
+  /** 会话存储：删除前用它把只存在内存里的 pending 会话刷到磁盘。 */
+  sessions?: SessionStoreApi
+  /** 投影缓存清理器：省略时跳过缓存清理，只清工作区注册表。 */
+  projectionCache?: ProjectionCacheStore
+}
+
+/** 取宿主能力的默认实现：宿主版本不带这些服务时按缺失处理。 */
+const NO_HOST_SERVICES: DeleteSessionHostServices = {}
 
 /**
  * 判断会话标识能否用作单段目录名。
@@ -127,6 +144,40 @@ async function listSessionDirs(sessionIds: ReadonlySet<string>): Promise<Map<str
 }
 
 /**
+ * 让尚未落盘的会话先落盘。
+ *
+ * 刚创建、还没产生事件的会话只存在宿主内存里（pending），磁盘上没有目录，
+ * 直接删目录什么也删不到；flush 之后它才有一条可删的会话目录，否则宿主刷新
+ * 列表时还会把它列出来（落在「未分组」里）。
+ * @param sessions 宿主会话存储；宿主版本不带该能力时为 undefined
+ * @param sessionId 会话标识
+ * @returns 是否成功执行了刷盘
+ */
+async function flushLiveSession(
+  sessions: SessionStoreApi | undefined,
+  sessionId: string,
+): Promise<boolean> {
+  if (sessions === undefined) return false
+
+  const session = sessions.get(sessionId)
+  if (session === undefined) return false
+
+  const flush = sessions.flush
+  if (flush === undefined) return false
+
+  try {
+    await flush.call(sessions, session)
+
+    return true
+  } catch (error) {
+    // 刷盘失败不阻断删除：磁盘上可能已有目录，继续按现状删即可
+    console.error('[delete-session] 会话刷盘失败，按磁盘现状继续删除:', sessionId, error)
+
+    return false
+  }
+}
+
+/**
  * 删除结果：会话正文与派生记录分开计数，便于路由判断这条会话是否真的存在过。
  */
 interface DeletedSessionReport {
@@ -139,13 +190,23 @@ interface DeletedSessionReport {
 /**
  * 删除一个会话的全部本地记录。
  *
- * 先删会话目录（正文在这个目录里），再清投影缓存与工作区账号这两份派生记录；
- * 派生记录清理失败只记日志，不让已经完成的正文删除被判定为失败。
+ * 先让 pending 会话落盘、再删会话目录（正文在这个目录里），最后清投影缓存与
+ * 工作区账号这两份派生记录；派生记录清理失败只记日志，不让已经完成的正文删除
+ * 被判定为失败。
  * @param sessionId 已校验的会话标识
+ * @param resolveServices 取宿主能力；省略时只删磁盘
  * @returns 删除与清理的数量；两者都是 0 表示磁盘上没有这条会话
  */
-export async function deleteStoredSession(sessionId: string): Promise<DeletedSessionReport> {
+export async function deleteStoredSession(
+  sessionId: string,
+  resolveServices: () => DeleteSessionHostServices = () => NO_HOST_SERVICES,
+): Promise<DeletedSessionReport> {
   const startedAt = performance.now()
+  const services = resolveServices()
+
+  // 还没落盘的会话此刻才在磁盘上出现，否则下面列目录会找不到它
+  await flushLiveSession(services.sessions, sessionId)
+
   const dirs = (await listSessionDirs(new Set([sessionId]))).get(sessionId) ?? []
 
   for (const dir of dirs) {
@@ -159,7 +220,7 @@ export async function deleteStoredSession(sessionId: string): Promise<DeletedSes
 
   let records = 0
   try {
-    records = await forgetSessionRecords(resolveDshHome(), sessionId)
+    records = await forgetSessionRecords(resolveDshHome(), sessionId, services.projectionCache)
   } catch (error) {
     console.error('[delete-session] 清理会话派生记录失败:', sessionId, error)
   }
@@ -181,15 +242,25 @@ export interface DeletedSessionsReport {
 /**
  * 批量删除一个工作区里的多个会话。
  *
- * 目录删除并发执行（上限 6），派生记录一次读改写；单条失败只记入报告，
- * 不影响其余会话。工作区注册表的串行写入仍由本函数保证：整批只有一次写入。
+ * 先把 pending 会话并发落盘，再并发删目录（上限 6），派生记录一次读改写；
+ * 单条失败只记入报告，不影响其余会话。工作区注册表的串行写入仍由本函数保证：
+ * 整批只有一次写入。
  * @param sessionIds 已校验的会话标识列表
+ * @param resolveServices 取宿主能力；省略时只删磁盘
  * @returns 成功与失败的会话
  */
-export async function deleteStoredSessions(sessionIds: string[]): Promise<DeletedSessionsReport> {
+export async function deleteStoredSessions(
+  sessionIds: string[],
+  resolveServices: () => DeleteSessionHostServices = () => NO_HOST_SERVICES,
+): Promise<DeletedSessionsReport> {
   const startedAt = performance.now()
+  const services = resolveServices()
   // 重复 id 只处理一次：客户端可能把同一会话算进多个入口
   const wanted = [...new Set(sessionIds)]
+
+  // 落盘放在列目录之前：pending 会话这一步之后才有可删的目录
+  await mapWithConcurrency(wanted, REMOVE_CONCURRENCY, (sessionId) => flushLiveSession(services.sessions, sessionId))
+
   const dirsById = await listSessionDirs(new Set(wanted))
 
   /** 目录删除失败的会话及原因；失败的会话不再清理派生记录。 */
@@ -212,7 +283,7 @@ export async function deleteStoredSessions(sessionIds: string[]): Promise<Delete
   let records = new Map<string, number>()
 
   try {
-    records = await forgetSessionRecordsBatch(resolveDshHome(), new Set(removable))
+    records = await forgetSessionRecordsBatch(resolveDshHome(), new Set(removable), services.projectionCache)
   } catch (error) {
     // 派生记录清理失败不影响正文已删除的事实，只记录以便排查
     console.error('[delete-session] 批量清理会话派生记录失败:', error)

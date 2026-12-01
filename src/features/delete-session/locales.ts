@@ -14,6 +14,16 @@ export const deleteSessionLocales: FeatureLocales = {
     description: '会话行加删除按钮，工作区菜单可一键删全部；运行中的会话跳过。',
     // 开关状态写入失败时的提示
     saveFailed: '保存开关状态失败，请检查浏览器存储权限。',
+    // 卡片上残留清理按钮的可访问名称与悬停提示
+    cleanupAction: '清理残留记录',
+    // 第一次点击后的确认提示：说明只清已删会话的派生记录
+    cleanupConfirm: '再点一次清理：只删除已删会话留下的缓存与工作区记录，现存会话不受影响。',
+    // 清理执行中的状态提示
+    cleanupRunning: '正在清理残留记录…',
+    // 清理完成提示，{count} 为清理掉的记录条数
+    cleanupDone: '已清理 {count} 条残留记录',
+    // 清理失败时的提示前缀，后面拼接宿主返回的原因
+    cleanupFailed: '清理残留记录失败',
     // 会话行删除按钮的可访问名称与悬停提示
     action: '删除会话',
     // 工作区「更多」菜单里的批量删除入口
@@ -52,6 +62,17 @@ export const deleteSessionLocales: FeatureLocales = {
     description: 'Row delete buttons and workspace delete-all; running sessions are skipped.',
     // Shown when the switch state cannot be persisted
     saveFailed: 'Could not save the switch state. Check browser storage permissions.',
+    // Accessible name and hover hint of the residual cleanup button
+    cleanupAction: 'Clean up leftover records',
+    // Shown after the first click: explains that only records of deleted sessions are removed
+    cleanupConfirm:
+      'Click again to clean up: only caches and workspace entries of deleted sessions are removed; existing sessions are untouched.',
+    // Shown while the cleanup request is running
+    cleanupRunning: 'Cleaning up leftover records…',
+    // Shown when cleanup succeeds; {count} is the number of removed records
+    cleanupDone: 'Cleaned up {count} leftover records',
+    // Prefix for a failed cleanup, followed by the host's reason
+    cleanupFailed: 'Could not clean up leftover records',
     // Accessible name and hover hint of the row delete button
     action: 'Delete session',
     // Bulk delete entry in the workspace More menu

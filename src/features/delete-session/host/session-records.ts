@@ -1,9 +1,9 @@
 /**
  * 会话的派生记录清理。
  *
- * 删除会话时，除了会话目录本身，宿主还在 `storages` 下派生了两类记录：
+ * 删除会话时，除了会话目录本身，宿主还在 `storages` 下派生了记录：
  *   - `session_projcache/sessions/<会话>.json`：标题、统计等投影缓存，
- *     它保存着会话标题与消息规模，属于需要一起清掉的元数据；
+ *     由 {@link ProjectionCacheStore} 负责删除（优先走宿主存储域）；
  *   - `workspace.json`：工作区的会话排序、归档与置顶集合，只保存会话 id。
  *
  * 批量删除时工作区注册表只读一次、写一次：此前每条会话都全量读改写整份文件，
@@ -15,14 +15,19 @@
 import { randomBytes } from 'node:crypto'
 import type { Stats } from 'node:fs'
 
-import { readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import type { ProjectionCacheStore } from './projcache-store'
+
 /** 工作区注册表文件：保存工作区顺序、归档集合与各工作区的会话顺序。 */
-const WORKSPACE_STORAGE_PATH = ['storages', 'workspace.json']
+export const WORKSPACE_STORAGE_PATH = ['storages', 'workspace.json']
 
 /** 工作区注册表里按会话 id 记录的三处列表。 */
 const GLOBAL_SESSION_LISTS = ['archivedSessionIds', 'pinnedSessionIds']
+
+/** 工作区注册表写回的最大尝试次数：宿主可能用内存状态覆盖我们刚写入的文件。 */
+export const WORKSPACE_WRITE_ATTEMPTS = 2
 
 /**
  * 判断错误是否为「文件不存在」。
@@ -43,16 +48,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * 从 id 列表中删掉给定会话，并按会话统计删除次数。
+ * 从 id 列表中删掉满足条件的会话，并按会话统计删除次数。
  * @param value 待处理列表，可能缺失或形状不对
- * @param sessionIds 要删除的会话集合
- * @param counts 按会话累计的删除项数
+ * @param shouldDrop 判断某个会话 id 是否要删除
+ * @param counts 按会话累计的删除项数；省略时不统计
  * @returns 处理后的列表与是否真的删掉了元素
  */
-function dropIds(
+function pruneSessionIds(
   value: unknown,
-  sessionIds: ReadonlySet<string>,
-  counts: Map<string, number>,
+  shouldDrop: (sessionId: string) => boolean,
+  counts?: Map<string, number>,
 ): { list: unknown; removed: boolean } {
   if (!Array.isArray(value)) return { list: value, removed: false }
 
@@ -60,9 +65,9 @@ function dropIds(
   let removed = false
 
   for (const item of value) {
-    if (typeof item === 'string' && sessionIds.has(item)) {
+    if (typeof item === 'string' && shouldDrop(item)) {
       removed = true
-      counts.set(item, (counts.get(item) ?? 0) + 1)
+      counts?.set(item, (counts.get(item) ?? 0) + 1)
       continue
     }
 
@@ -73,42 +78,48 @@ function dropIds(
 }
 
 /**
- * 批量删除投影缓存记录。
+ * 按条件清理工作区注册表里的三处会话 id 列表。
  *
- * 记录文件名有两种历史写法：`session-<uuid>.json` 与只留 `<uuid>.json`，
- * 两种都要尝试，避免旧记录继续留在磁盘上。
- * @param dshHome DSH 主目录
- * @param sessionIds 会话标识集合
- * @returns 每个会话删掉的记录数
+ * `workspace.json` 由宿主进程持有并整体重写，本插件只能改文件；清理后需要回读确认，
+ * 见 {@link forgetWorkspaceAccounts}。
+ * @param document 已解析的注册表文档
+ * @param shouldDrop 判断某个会话 id 是否要删除
+ * @param counts 按会话累计的删除项数；省略时不统计
+ * @returns 改动过的列表数量
  */
-async function forgetProjectionCaches(
-  dshHome: string,
-  sessionIds: ReadonlySet<string>,
-): Promise<Map<string, number>> {
-  const dir = join(dshHome, 'storages', 'session_projcache', 'sessions')
-  const counts = new Map<string, number>()
+function pruneWorkspaceSessionIds(
+  document: Record<string, unknown>,
+  shouldDrop: (sessionId: string) => boolean,
+  counts?: Map<string, number>,
+): number {
+  let removed = 0
 
-  await Promise.all(
-    [...sessionIds].map(async (sessionId) => {
-      const plainId = sessionId.replace(/^session-/, '')
-      const candidates = new Set([`${sessionId}.json`, `${plainId}.json`])
+  const global = isRecord(document['global']) ? document['global'] : undefined
+  if (global !== undefined) {
+    for (const key of GLOBAL_SESSION_LISTS) {
+      const result = pruneSessionIds(global[key], shouldDrop, counts)
+      if (!result.removed) continue
 
-      for (const name of candidates) {
-        try {
-          await unlink(join(dir, name))
-          counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1)
-        } catch (error) {
-          // 没有这条缓存属正常情况（例如会话刚创建、尚未写入检查点）
-          if (isEnoent(error)) continue
+      global[key] = result.list
+      removed += 1
+    }
+  }
 
-          // 单条缓存删不掉不应中断整批删除：会话正文已经处理过，留下日志即可
-          console.error('[delete-session] 删除投影缓存失败:', name, error)
-        }
-      }
-    }),
-  )
+  const tables = isRecord(document['tables']) ? document['tables'] : undefined
+  const workspaces = tables !== undefined && isRecord(tables['workspaces']) ? tables['workspaces'] : undefined
+  if (workspaces !== undefined) {
+    for (const record of Object.values(workspaces)) {
+      if (!isRecord(record)) continue
 
-  return counts
+      const result = pruneSessionIds(record['sessionIds'], shouldDrop, counts)
+      if (!result.removed) continue
+
+      record['sessionIds'] = result.list
+      removed += 1
+    }
+  }
+
+  return removed
 }
 
 /**
@@ -116,8 +127,8 @@ async function forgetProjectionCaches(
  *
  * 注册表由宿主进程持有：它在归档、置顶、排序变更时整体重写。这里只读一次文件、
  * 删掉全部目标 id、写一次临时文件；写 temp 之后再确认目标文件在读写之间没有被宿主
- * 改写，最后原子替换。一旦发现文件已被改写就放弃本次清理，宁可留下无害的 id，
- * 也不覆盖宿主的新状态。
+ * 改写，最后原子替换。写入后会回读校验，发现宿主刚把 id 写回来就重试一次；
+ * 两次都没落到磁盘时把失败如实报给调用方，避免界面显示删除成功而归属仍在。
  * @param dshHome DSH 主目录
  * @param sessionIds 会话标识集合
  * @returns 每条会话清理掉的列表项数量
@@ -126,8 +137,31 @@ async function forgetWorkspaceAccounts(
   dshHome: string,
   sessionIds: ReadonlySet<string>,
 ): Promise<Map<string, number>> {
-  const counts = new Map<string, number>()
   const file = join(dshHome, ...WORKSPACE_STORAGE_PATH)
+  const shouldDrop = (sessionId: string): boolean => sessionIds.has(sessionId)
+
+  // 宿主可能在我们写回后立刻用它的内存状态覆盖，重试一次即可覆盖绝大多数竞争窗口
+  for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
+    const counts = await rewriteWorkspace(file, shouldDrop)
+    if (counts !== undefined) return counts
+  }
+
+  console.warn('[delete-session] 工作区注册表连续被宿主改写，本次清理未生效:', file)
+
+  return new Map()
+}
+
+/**
+ * 读改写一次工作区注册表。
+ * @param file 注册表文件路径
+ * @param shouldDrop 判断某个会话 id 是否要删除
+ * @returns 每条会话清理掉的列表项数量；文件不可用或被宿主改写时返回 undefined
+ */
+export async function rewriteWorkspace(
+  file: string,
+  shouldDrop: (sessionId: string) => boolean,
+): Promise<Map<string, number> | undefined> {
+  const counts = new Map<string, number>()
   let before: Stats
 
   try {
@@ -153,34 +187,7 @@ async function forgetWorkspaceAccounts(
     return counts
   }
 
-  let removed = 0
-
-  const global = isRecord(document['global']) ? document['global'] : undefined
-  if (global !== undefined) {
-    for (const key of GLOBAL_SESSION_LISTS) {
-      const result = dropIds(global[key], sessionIds, counts)
-      if (!result.removed) continue
-
-      global[key] = result.list
-      removed += 1
-    }
-  }
-
-  const tables = isRecord(document['tables']) ? document['tables'] : undefined
-  const workspaces = tables !== undefined && isRecord(tables['workspaces']) ? tables['workspaces'] : undefined
-  if (workspaces !== undefined) {
-    for (const record of Object.values(workspaces)) {
-      if (!isRecord(record)) continue
-
-      const result = dropIds(record['sessionIds'], sessionIds, counts)
-      if (!result.removed) continue
-
-      record['sessionIds'] = result.list
-      removed += 1
-    }
-  }
-
-  if (removed === 0) return counts
+  if (pruneWorkspaceSessionIds(document, shouldDrop, counts) === 0) return counts
 
   const temporary = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
 
@@ -193,10 +200,10 @@ async function forgetWorkspaceAccounts(
     // 写入 temp 之后再核对一次：把「宿主在本次读写之间改过文件」的窗口压到最小
     const latest = await stat(file)
     if (latest.mtimeMs !== before.mtimeMs || latest.size !== before.size) {
-      console.warn('[delete-session] 工作区注册表刚被宿主改写，跳过本次清理:', file)
+      console.warn('[delete-session] 工作区注册表刚被宿主改写，重试本次清理:', file)
       await rm(temporary, { force: true })
 
-      return new Map()
+      return undefined
     }
 
     await rename(temporary, file)
@@ -204,23 +211,80 @@ async function forgetWorkspaceAccounts(
     console.error('[delete-session] 写回工作区注册表失败:', file, error)
     await rm(temporary, { force: true })
 
-    return new Map()
+    return undefined
+  }
+
+  // 回读确认：宿主可能恰好在 rename 之后用内存状态整体覆盖，这时需要再写一次
+  const remaining = await countSurvivingIds(file, shouldDrop)
+  if (remaining > 0) {
+    console.warn('[delete-session] 工作区注册表仍保留', remaining, '个已删会话 id，重试:', file)
+
+    return undefined
   }
 
   return counts
 }
 
 /**
+ * 统计工作区注册表里仍存在的目标 id 数量。
+ * @param file 注册表文件路径
+ * @param shouldDrop 判断某个会话 id 是否要删除
+ * @returns 仍匹配的 id 数量；读不到文件时按 0 处理
+ */
+async function countSurvivingIds(
+  file: string,
+  shouldDrop: (sessionId: string) => boolean,
+): Promise<number> {
+  let document: unknown
+
+  try {
+    document = JSON.parse(await readFile(file, 'utf8'))
+  } catch (error) {
+    console.error('[delete-session] 回读工作区注册表失败:', file, error)
+
+    return 0
+  }
+
+  if (!isRecord(document)) return 0
+
+  let surviving = 0
+  const global = isRecord(document['global']) ? document['global'] : undefined
+  const tables = isRecord(document['tables']) ? document['tables'] : undefined
+  const workspaces = tables !== undefined && isRecord(tables['workspaces']) ? tables['workspaces'] : undefined
+
+  for (const key of GLOBAL_SESSION_LISTS) {
+    const list = global?.[key]
+    if (!Array.isArray(list)) continue
+
+    for (const item of list) if (typeof item === 'string' && shouldDrop(item)) surviving += 1
+  }
+
+  if (workspaces !== undefined) {
+    for (const record of Object.values(workspaces)) {
+      if (!isRecord(record) || !Array.isArray(record['sessionIds'])) continue
+
+      for (const item of record['sessionIds']) if (typeof item === 'string' && shouldDrop(item)) surviving += 1
+    }
+  }
+
+  return surviving
+}
+
+/**
  * 清理一批会话的派生记录。
  * @param dshHome DSH 主目录
  * @param sessionIds 会话标识集合
+ * @param projectionCache 投影缓存清理器；省略时只清工作区注册表
  * @returns 每条会话清理掉的记录数
  */
 export async function forgetSessionRecordsBatch(
   dshHome: string,
   sessionIds: ReadonlySet<string>,
+  projectionCache?: ProjectionCacheStore,
 ): Promise<Map<string, number>> {
-  const caches = await forgetProjectionCaches(dshHome, sessionIds)
+  const caches = projectionCache === undefined
+    ? new Map<string, number>()
+    : await projectionCache.forget(sessionIds)
   // 工作区清理失败不应让已完成的投影缓存清理回滚；沿用「只记日志」的旧约定
   let accounts = new Map<string, number>()
   try {
@@ -241,10 +305,15 @@ export async function forgetSessionRecordsBatch(
  * 清理一个会话的全部派生记录。
  * @param dshHome DSH 主目录
  * @param sessionId 会话标识
+ * @param projectionCache 投影缓存清理器；省略时只清工作区注册表
  * @returns 清理掉的记录数
  */
-export async function forgetSessionRecords(dshHome: string, sessionId: string): Promise<number> {
-  const counts = await forgetSessionRecordsBatch(dshHome, new Set([sessionId]))
+export async function forgetSessionRecords(
+  dshHome: string,
+  sessionId: string,
+  projectionCache?: ProjectionCacheStore,
+): Promise<number> {
+  const counts = await forgetSessionRecordsBatch(dshHome, new Set([sessionId]), projectionCache)
 
   return counts.get(sessionId) ?? 0
 }

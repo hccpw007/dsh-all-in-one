@@ -104,6 +104,12 @@ export interface HostPluginContext {
     event: 'tools/pre-execute',
     listener: (exec: ToolPreExecuteEvent, next: () => Promise<unknown>) => Promise<unknown>,
   ): () => void
+  /**
+   * 订阅会话被宿主释放（live → cold）的通知。
+   *
+   * 宿主在这一刻必定为会话写一次投影缓存 checkpoint，删除流程据此再清一次。
+   */
+  on(event: 'session/disposed', listener: (session: SessionLike) => void): () => void
   /** 在依赖服务就绪后执行回调，回调拿到带对应服务的子上下文。 */
   inject(names: string[], callback: (ctx: HostPluginContext) => void): void
   /** 按名称读取服务；服务在当前作用域不可见时返回 undefined。 */
@@ -128,9 +134,13 @@ export interface HostPluginContext {
   profileContext?: ProfileContext
   /** 会话持久化服务；插件声明依赖后可用，用于按会话 id 只读事件日志。 */
   sessionPersistence?: SessionPersistenceApi
+  /** 会话存储服务；删除前用它把尚未落盘的会话刷到磁盘。 */
+  sessions?: SessionStoreApi
+  /** 存储域设施；删除会话投影缓存时保持宿主内存表与磁盘一致。 */
+  storageDomain?: StorageDomainApi
 }
 
-/** 会话存储：本功能只按 id 读在线会话。 */
+/** 会话存储：按 id 读在线会话，并能在删除前把未落盘的会话刷到磁盘。 */
 export interface SessionStoreApi {
   /**
    * 取一条在线会话。
@@ -138,6 +148,51 @@ export interface SessionStoreApi {
    * @returns 会话不在线时返回 undefined
    */
   get(id: string): SessionLike | undefined
+  /**
+   * 立即把会话日志刷到磁盘。
+   *
+   * 刚创建、还没有任何事件的会话只存在于宿主内存里（pending），磁盘上没有目录，
+   * 直接删目录删不掉它；先 flush 让它落盘，删除才会真正生效。
+   * @param session 在线会话
+   * @returns 宿主是否报告刷盘成功
+   */
+  flush?(session: SessionLike): Promise<boolean>
+}
+
+/** 存储域里的一张表：删除与宿主内存表同步，删掉的记录不会被后续写入带回来。 */
+export interface StorageTableApi {
+  /**
+   * 删除一条记录。
+   * @param key 记录键（会话 id）
+   * @returns 记录原本存在时返回 true
+   */
+  delete(key: string): Promise<boolean>
+  /**
+   * 批量删除记录。
+   * @param keys 记录键列表
+   * @returns 实际删掉的记录数
+   */
+  deleteMany(keys: readonly string[]): Promise<number>
+}
+
+/** 一个已打开的存储域：本功能只按表名取会话投影缓存那张表。 */
+export interface StorageDomainHandle {
+  /**
+   * 取域内一张表。
+   * @param name 表名
+   * @returns 已打开的表句柄
+   */
+  table(name: string): StorageTableApi
+}
+
+/** 存储域设施：按域名的 `get` 只能读到已打开的域，避免与宿主争抢打开所有权。 */
+export interface StorageDomainApi {
+  /**
+   * 取一个已打开的域。
+   * @param name 域名（如 `session_projcache`）
+   * @returns 域未打开时返回 undefined
+   */
+  get(name: string): StorageDomainHandle | undefined
 }
 
 /** 默认模型服务：新会话尚未记录模型选择时的回退来源。 */

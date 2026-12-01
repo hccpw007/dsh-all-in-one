@@ -199,7 +199,7 @@ feature 需要宿主侧能力时（如注入 `index.html`）：在 feature 目�
 │           └── locales.ts   # 本功能的中英文文案
 │       ├── delete-session/  # 开关型功能：删除单条会话，或一键删除工作区里的全部会话
 │           ├── index.tsx    # 注册定义：switch 入口 + client 扩展
-│           ├── toggle.tsx   # 网格中的开关入口
+│           ├── toggle.tsx   # 网格中的开关入口，附带历史残留清理按钮
 │           ├── delete-session.ts # 开关状态读写（localStorage），本功能专属
 │           ├── client.tsx   # 客户端扩展：注册会话行删除按钮、工作区菜单入口与确认弹窗，开关开启时收起归档与工作区删除入口
 │           ├── workspace-menu.ts # 工作区「更多」按钮与右键菜单的「删除所有会话」注入（宿主菜单无扩展点）
@@ -208,13 +208,16 @@ feature 需要宿主侧能力时（如注入 `index.html`）：在 feature 目�
 │           ├── DeleteSessionButton.tsx # 会话行上的删除图标按钮（只发起确认）
 │           ├── DeleteSessionDialog.tsx # shell.overlay 里的确认弹窗（单条会话与工作区批量共用）
 │           ├── confirm-store.ts        # 删除入口与弹窗之间的待确认请求快照存储
-│           ├── api.ts       # 与宿主侧删除路由通信（单条与批量）
+│           ├── api.ts       # 与宿主侧路由通信（单条删除、批量删除与残留清理）
 │           ├── types.ts     # 客户端与宿主共用的请求/响应模型
-│           ├── host.ts      # 宿主侧扩展：注册删除路由
+│           ├── host.ts      # 宿主侧扩展：注册删除路由与删除后的缓存补清监听
 │           ├── host/        # 会话目录定位与递归删除、派生记录清理、路由实现
-│           │   ├── delete-session.ts # 按会话 id 删除会话目录并汇总报告（单条与批量）
-│           │   ├── session-records.ts # 清投影缓存与工作区里的会话 id
-│           │   └── routes.ts         # POST /dsh-all-in-one/sessions 与 /sessions/batch
+│           │   ├── delete-session.ts # 按会话 id 删除会话目录并汇总报告（单条与批量）；删除前先把未落盘会话刷到磁盘
+│           │   ├── session-records.ts # 清工作区里的会话 id（原子写回 + 回读校验 + 竞争重试）
+│           │   ├── projcache-store.ts # 删投影缓存记录：优先走宿主存储域，内存表与磁盘文档一起清
+│           │   ├── dispose-sweep.ts   # 删除后登记补清：宿主释放会话时必定重写一次缓存
+│           │   ├── cleanup.ts         # 历史残留清理：清掉会话已不存在的缓存与工作区 id
+│           │   └── routes.ts         # POST /dsh-all-in-one/sessions、/sessions/batch 与 /sessions/cleanup
 │           └── locales.ts   # 本功能的中英文文案
 │       ├── copy-workspace-path/ # 开关型功能：工作区右键与「更多」菜单里增加「复制路径」
 │           ├── index.tsx    # 注册定义：switch 入口 + client 扩展

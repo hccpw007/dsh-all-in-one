@@ -5,6 +5,7 @@
  * 路由请求宿主删除；错误统一抛出，由删除入口转成用户可读的提示。
  */
 import type {
+  CleanupResidualsResponse,
   DeleteSessionRequest,
   DeleteSessionResponse,
   DeleteSessionsRequest,
@@ -17,11 +18,17 @@ const ENDPOINT = '/dsh-all-in-one/sessions'
 /** 宿主侧注册的批量删除路由。 */
 const BATCH_ENDPOINT = '/dsh-all-in-one/sessions/batch'
 
+/** 宿主侧注册的残留清理路由。 */
+const CLEANUP_ENDPOINT = '/dsh-all-in-one/sessions/cleanup'
+
 /** 单条请求超时；删除需要遍历会话目录并递归删除文件。 */
 const REQUEST_TIMEOUT_MS = 15000
 
 /** 批量请求超时；宿主逐条删除，会话多时需要留足时间。 */
 const BATCH_TIMEOUT_MS = 120000
+
+/** 残留清理超时；需要扫描全部会话目录与缓存记录。 */
+const CLEANUP_TIMEOUT_MS = 60000
 
 /**
  * 向宿主路由提交一次 JSON 请求。
@@ -97,4 +104,21 @@ export async function requestDeleteSessions(sessionIds: string[]): Promise<Delet
     deleted: payload.deleted,
     failed: Array.isArray(payload.failed) ? payload.failed : [],
   }
+}
+
+/**
+ * 请求宿主清理已删会话留下的派生记录。
+ *
+ * 只清「会话已经不存在」的缓存与工作区 id，现存会话一个不动。
+ * @returns 清理结果；宿主没有返回数量时按失败处理
+ */
+export async function requestCleanupResiduals(): Promise<CleanupResidualsResponse> {
+  const payload = await postJson<CleanupResidualsResponse>(CLEANUP_ENDPOINT, {}, CLEANUP_TIMEOUT_MS)
+
+  // 缺少数量字段说明宿主版本不匹配，按失败处理而不是静默当作已清理
+  if (typeof payload.projectionRecords !== 'number' || typeof payload.workspaceIds !== 'number') {
+    throw new Error('宿主未返回清理结果')
+  }
+
+  return payload
 }
