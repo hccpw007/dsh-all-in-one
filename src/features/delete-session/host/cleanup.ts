@@ -5,6 +5,9 @@
  *   - `storages/session_projcache/sessions/<id>.json` 中没有对应会话目录的记录；
  *   - `storages/workspace.json` 中指向不存在会话的排序、归档与置顶 id。
  *
+ * 工作区残留优先交给宿主注册表处理（detach / unarchive / unpin）：宿主进程持有
+ * 同一份记录，只改文件会被它的内存状态覆盖。服务不可用时才退回文件改写。
+ *
  * 不碰 legacy 单文件 `storages/session_projcache.json`：per-record 树（本目录）存在时
  * 宿主从不读它，清了没有运行收益；它同时属于宿主「永不更新/删除」的契约文件。
  * 现存会话目录一个都不删，本清理只处理派生记录。
@@ -13,11 +16,14 @@ import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { logPerf } from '../../../common/perf'
+import type { WorkspaceRegistryApi } from '../../../types/host'
 import type { ProjectionCacheStore } from './projcache-store'
 import { projectionCacheDir } from './projcache-store'
 import {
   WORKSPACE_STORAGE_PATH,
   WORKSPACE_WRITE_ATTEMPTS,
+  forgetSessionRecordsBatch,
+  listWorkspaceSessionIds,
   rewriteWorkspace,
 } from './session-records'
 
@@ -28,7 +34,7 @@ const SESSIONS_ROOT = 'sessions'
 export interface CleanupReport {
   /** 删掉的投影缓存记录数。 */
   projectionRecords: number
-  /** 从工作区注册表里摘掉的 id 项数。 */
+  /** 从工作区注册表里清掉记录的会话数。 */
   workspaceIds: number
   /** 扫描到的现存会话目录数。 */
   sessions: number
@@ -118,14 +124,35 @@ async function listProjectionKeys(dshHome: string): Promise<string[]> {
 /**
  * 摘掉工作区注册表里指向不存在会话的 id。
  *
- * 与删除流程共用同一套原子写回与竞争重试：宿主可能随时用内存状态整体覆盖文件。
+ * 先看文件里的原始记录找出残留 id（宿主投影会过滤掉它们，从服务读不到），
+ * 再交给宿主注册表清理；服务不可用时退回与删除流程共用的文件改写。
  * @param dshHome DSH 主目录
  * @param knownIds 磁盘上现存会话标识
- * @returns 摘掉的 id 项数
+ * @param registry 工作区注册表服务；宿主版本不带该服务时为 undefined
+ * @returns 清理掉记录条目的会话数
  */
-async function pruneWorkspaceGhosts(dshHome: string, knownIds: ReadonlySet<string>): Promise<number> {
-  const file = join(dshHome, ...WORKSPACE_STORAGE_PATH)
+async function pruneWorkspaceGhosts(
+  dshHome: string,
+  knownIds: ReadonlySet<string>,
+  registry?: WorkspaceRegistryApi,
+): Promise<number> {
   const known = new Set([...knownIds].map(normalizeSessionId))
+  const recorded = await listWorkspaceSessionIds(dshHome)
+  const ghosts = new Set([...recorded].filter((sessionId) => !known.has(normalizeSessionId(sessionId))))
+  if (ghosts.size === 0) return 0
+
+  if (registry !== undefined) {
+    try {
+      // 投影缓存已单独处理，这里只清工作区记录
+      const counts = await forgetSessionRecordsBatch(dshHome, ghosts, undefined, registry)
+
+      return counts.size
+    } catch (error) {
+      console.error('[delete-session] 宿主注册表不可用，改用文件清理残留:', error)
+    }
+  }
+
+  const file = join(dshHome, ...WORKSPACE_STORAGE_PATH)
   const shouldDrop = (sessionId: string): boolean => !known.has(normalizeSessionId(sessionId))
 
   for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
@@ -147,11 +174,13 @@ async function pruneWorkspaceGhosts(dshHome: string, knownIds: ReadonlySet<strin
  * 清理历史残留。
  * @param dshHome DSH 主目录
  * @param projectionCache 投影缓存清理器
+ * @param registry 工作区注册表服务；宿主版本不带该服务时为 undefined
  * @returns 清理报告
  */
 export async function cleanupResiduals(
   dshHome: string,
   projectionCache: ProjectionCacheStore,
+  registry?: WorkspaceRegistryApi,
 ): Promise<CleanupReport> {
   const startedAt = performance.now()
   const knownIds = await listStoredSessionIds(dshHome)
@@ -160,7 +189,7 @@ export async function cleanupResiduals(
   const orphans = keys.filter((key) => !known.has(normalizeSessionId(key)))
 
   const projectionRecords = await projectionCache.forgetKeys(new Set(orphans))
-  const workspaceIds = await pruneWorkspaceGhosts(dshHome, knownIds)
+  const workspaceIds = await pruneWorkspaceGhosts(dshHome, knownIds, registry)
 
   logPerf('cleanupResiduals', startedAt, {
     sessions: knownIds.size,
@@ -171,7 +200,7 @@ export async function cleanupResiduals(
   console.info(
     '[delete-session] 残留清理完成: 会话', knownIds.size,
     '| 清理缓存', projectionRecords, '/', keys.length,
-    '| 清理工作区 id', workspaceIds,
+    '| 清理工作区记录', workspaceIds,
   )
 
   return { projectionRecords, workspaceIds, sessions: knownIds.size, cacheRecords: keys.length }

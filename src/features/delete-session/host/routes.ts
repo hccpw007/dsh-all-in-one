@@ -4,12 +4,21 @@
  * 会话文件在宿主进程的磁盘上，浏览器删不掉，只能由插件注册本地路由代删。
  * 删除不可撤销，因此与技能包写入一样只接受本机回环请求。
  *
+ * 删除按幂等处理：会话目录或派生记录已经不存在时仍返回成功，重复删除不会报错，
+ * 界面上残留的会话条目（目录已消失、工作区记录还在）靠这条路径清掉。
+ *
  * 三条接口共用同一前缀：
  *   - `POST /dsh-all-in-one/sessions`：删除单条会话；
  *   - `POST /dsh-all-in-one/sessions/batch`：删除一个工作区里的多条会话；
  *   - `POST /dsh-all-in-one/sessions/cleanup`：清理已删会话留下的派生记录。
  */
-import type { HostPluginContext, SessionStoreApi, StorageDomainApi, WebServerApi } from '../../../types/host'
+import type {
+  HostPluginContext,
+  SessionStoreApi,
+  StorageDomainApi,
+  WebServerApi,
+  WorkspaceRegistryApi,
+} from '../../../types/host'
 
 import { resolveDshHome } from '../../../common/dsh-home'
 import { isLocalRequest, readJsonBody, sendJson, sendJsonBodyError } from '../../../common/http-route'
@@ -59,6 +68,18 @@ function resolveSessionStore(ctx: HostPluginContext): SessionStoreApi | undefine
 }
 
 /**
+ * 读取工作区注册表服务。
+ *
+ * 删除会话时用它清掉归属、归档与置顶记录：这些记录由宿主内存持有，
+ * 只改文件会被它的下一次写入覆盖。
+ * @param ctx 宿主插件上下文
+ * @returns 工作区注册表；宿主版本不带该服务时返回 undefined
+ */
+function resolveWorkspaceRegistry(ctx: HostPluginContext): WorkspaceRegistryApi | undefined {
+  return ctx.get('workspaceRegistry') as WorkspaceRegistryApi | undefined
+}
+
+/**
  * 读取宿主存储域设施。
  * @param ctx 宿主插件上下文
  * @returns 存储域设施；宿主版本不带该服务时返回 undefined
@@ -81,7 +102,14 @@ function resolveRuntime(ctx: HostPluginContext): DeleteRuntime {
     () => domain?.get('session_projcache'),
   )
 
-  return { services: { sessions: resolveSessionStore(ctx), projectionCache }, projectionCache }
+  return {
+    services: {
+      sessions: resolveSessionStore(ctx),
+      workspaceRegistry: resolveWorkspaceRegistry(ctx),
+      projectionCache,
+    },
+    projectionCache,
+  }
 }
 
 /**
@@ -145,7 +173,11 @@ export function installDeleteSessionRoutes(
 
         // 残留清理：无请求体，只清「会话已不存在」的派生记录
         if (pathname === CLEANUP_PATH) {
-          sendJson(response, 200, await cleanupResiduals(resolveDshHome(), runtime.projectionCache))
+          sendJson(response, 200, await cleanupResiduals(
+            resolveDshHome(),
+            runtime.projectionCache,
+            runtime.services.workspaceRegistry,
+          ))
           return
         }
 
@@ -184,12 +216,8 @@ export function installDeleteSessionRoutes(
 
         // 先登记再删除：会话可能在删除请求处理期间被宿主释放，那一刻的缓存写入也要覆盖
         sweep.arm([sessionId])
-        const report = await deleteStoredSession(sessionId, () => runtime.services)
-        // 正文目录与派生记录都不存在时，说明这条会话早已被删掉
-        if (report.directories === 0 && report.records === 0) {
-          sendJson(response, 404, { error: '会话不存在或已被删除' })
-          return
-        }
+        // 删除是幂等的：目录与记录都已不存在时同样返回成功，界面上残留的会话条目靠这条路径清掉
+        await deleteStoredSession(sessionId, () => runtime.services)
 
         sendJson(response, 200, { deleted: true })
       } catch (error) {

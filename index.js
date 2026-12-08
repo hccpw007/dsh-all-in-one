@@ -2772,7 +2772,7 @@ function pruneWorkspaceSessionIds(document2, shouldDrop, counts) {
   }
   return removed;
 }
-async function forgetWorkspaceAccounts(dshHome, sessionIds) {
+async function forgetWorkspaceAccountsByFile(dshHome, sessionIds) {
   const file = join10(dshHome, ...WORKSPACE_STORAGE_PATH);
   const shouldDrop = (sessionId) => sessionIds.has(sessionId);
   for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
@@ -2781,6 +2781,60 @@ async function forgetWorkspaceAccounts(dshHome, sessionIds) {
   }
   console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u8FDE\u7EED\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u672C\u6B21\u6E05\u7406\u672A\u751F\u6548:", file);
   return /* @__PURE__ */ new Map();
+}
+async function forgetWorkspaceAccountsThroughRegistry(registry, sessionIds) {
+  const counts = /* @__PURE__ */ new Map();
+  const workspaces = registry.list();
+  await Promise.all(
+    [...sessionIds].map(async (sessionId) => {
+      try {
+        await registry.unarchiveSession(sessionId);
+        await registry.unpinSession(sessionId);
+        for (const workspace of workspaces) await workspace.detachSession(sessionId);
+        counts.set(sessionId, 1);
+      } catch (error) {
+        console.error("[delete-session] \u901A\u8FC7\u5BBF\u4E3B\u6CE8\u518C\u8868\u6E05\u7406\u4F1A\u8BDD\u8BB0\u5F55\u5931\u8D25:", sessionId, error);
+      }
+    })
+  );
+  return counts;
+}
+async function forgetWorkspaceAccounts(dshHome, sessionIds, registry) {
+  if (registry !== void 0) {
+    try {
+      return await forgetWorkspaceAccountsThroughRegistry(registry, sessionIds);
+    } catch (error) {
+      console.error("[delete-session] \u5BBF\u4E3B\u6CE8\u518C\u8868\u4E0D\u53EF\u7528\uFF0C\u6539\u7528\u6587\u4EF6\u6E05\u7406:", error);
+    }
+  }
+  return forgetWorkspaceAccountsByFile(dshHome, sessionIds);
+}
+async function listWorkspaceSessionIds(dshHome) {
+  const file = join10(dshHome, ...WORKSPACE_STORAGE_PATH);
+  const ids = /* @__PURE__ */ new Set();
+  let document2;
+  try {
+    document2 = JSON.parse(await readFile6(file, "utf8"));
+  } catch (error) {
+    if (isEnoent2(error)) return ids;
+    console.error("[delete-session] \u8BFB\u53D6\u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u5931\u8D25:", file, error);
+    throw error;
+  }
+  if (!isRecord(document2)) return ids;
+  const collect = (value) => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) if (typeof item === "string") ids.add(item);
+  };
+  const global = isRecord(document2["global"]) ? document2["global"] : void 0;
+  for (const key of GLOBAL_SESSION_LISTS) collect(global?.[key]);
+  const tables = isRecord(document2["tables"]) ? document2["tables"] : void 0;
+  const workspaces = tables !== void 0 && isRecord(tables["workspaces"]) ? tables["workspaces"] : void 0;
+  if (workspaces !== void 0) {
+    for (const record of Object.values(workspaces)) {
+      if (isRecord(record)) collect(record["sessionIds"]);
+    }
+  }
+  return ids;
 }
 async function rewriteWorkspace(file, shouldDrop) {
   const counts = /* @__PURE__ */ new Map();
@@ -2856,11 +2910,11 @@ async function countSurvivingIds(file, shouldDrop) {
   }
   return surviving;
 }
-async function forgetSessionRecordsBatch(dshHome, sessionIds, projectionCache) {
+async function forgetSessionRecordsBatch(dshHome, sessionIds, projectionCache, workspaceRegistry) {
   const caches2 = projectionCache === void 0 ? /* @__PURE__ */ new Map() : await projectionCache.forget(sessionIds);
   let accounts = /* @__PURE__ */ new Map();
   try {
-    accounts = await forgetWorkspaceAccounts(dshHome, sessionIds);
+    accounts = await forgetWorkspaceAccounts(dshHome, sessionIds, workspaceRegistry);
   } catch (error) {
     console.error("[delete-session] \u6E05\u7406\u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u5931\u8D25:", error);
   }
@@ -2870,8 +2924,13 @@ async function forgetSessionRecordsBatch(dshHome, sessionIds, projectionCache) {
   }
   return merged;
 }
-async function forgetSessionRecords(dshHome, sessionId, projectionCache) {
-  const counts = await forgetSessionRecordsBatch(dshHome, /* @__PURE__ */ new Set([sessionId]), projectionCache);
+async function forgetSessionRecords(dshHome, sessionId, projectionCache, workspaceRegistry) {
+  const counts = await forgetSessionRecordsBatch(
+    dshHome,
+    /* @__PURE__ */ new Set([sessionId]),
+    projectionCache,
+    workspaceRegistry
+  );
   return counts.get(sessionId) ?? 0;
 }
 
@@ -2918,9 +2977,20 @@ async function listProjectionKeys(dshHome) {
     throw error;
   }
 }
-async function pruneWorkspaceGhosts(dshHome, knownIds) {
-  const file = join11(dshHome, ...WORKSPACE_STORAGE_PATH);
+async function pruneWorkspaceGhosts(dshHome, knownIds, registry) {
   const known = new Set([...knownIds].map(normalizeSessionId));
+  const recorded = await listWorkspaceSessionIds(dshHome);
+  const ghosts = new Set([...recorded].filter((sessionId) => !known.has(normalizeSessionId(sessionId))));
+  if (ghosts.size === 0) return 0;
+  if (registry !== void 0) {
+    try {
+      const counts = await forgetSessionRecordsBatch(dshHome, ghosts, void 0, registry);
+      return counts.size;
+    } catch (error) {
+      console.error("[delete-session] \u5BBF\u4E3B\u6CE8\u518C\u8868\u4E0D\u53EF\u7528\uFF0C\u6539\u7528\u6587\u4EF6\u6E05\u7406\u6B8B\u7559:", error);
+    }
+  }
+  const file = join11(dshHome, ...WORKSPACE_STORAGE_PATH);
   const shouldDrop = (sessionId) => !known.has(normalizeSessionId(sessionId));
   for (let attempt = 0; attempt < WORKSPACE_WRITE_ATTEMPTS; attempt += 1) {
     const counts = await rewriteWorkspace(file, shouldDrop);
@@ -2932,14 +3002,14 @@ async function pruneWorkspaceGhosts(dshHome, knownIds) {
   console.warn("[delete-session] \u5DE5\u4F5C\u533A\u6CE8\u518C\u8868\u8FDE\u7EED\u88AB\u5BBF\u4E3B\u6539\u5199\uFF0C\u672C\u6B21\u6B8B\u7559\u6E05\u7406\u672A\u751F\u6548:", file);
   return 0;
 }
-async function cleanupResiduals(dshHome, projectionCache) {
+async function cleanupResiduals(dshHome, projectionCache, registry) {
   const startedAt = performance.now();
   const knownIds = await listStoredSessionIds(dshHome);
   const known = new Set([...knownIds].map(normalizeSessionId));
   const keys = await listProjectionKeys(dshHome);
   const orphans = keys.filter((key) => !known.has(normalizeSessionId(key)));
   const projectionRecords = await projectionCache.forgetKeys(new Set(orphans));
-  const workspaceIds = await pruneWorkspaceGhosts(dshHome, knownIds);
+  const workspaceIds = await pruneWorkspaceGhosts(dshHome, knownIds, registry);
   logPerf("cleanupResiduals", startedAt, {
     sessions: knownIds.size,
     cacheRecords: keys.length,
@@ -2953,7 +3023,7 @@ async function cleanupResiduals(dshHome, projectionCache) {
     projectionRecords,
     "/",
     keys.length,
-    "| \u6E05\u7406\u5DE5\u4F5C\u533A id",
+    "| \u6E05\u7406\u5DE5\u4F5C\u533A\u8BB0\u5F55",
     workspaceIds
   );
   return { projectionRecords, workspaceIds, sessions: knownIds.size, cacheRecords: keys.length };
@@ -3045,7 +3115,12 @@ async function deleteStoredSession(sessionId, resolveServices = () => NO_HOST_SE
   }
   let records = 0;
   try {
-    records = await forgetSessionRecords(resolveDshHome(), sessionId, services.projectionCache);
+    records = await forgetSessionRecords(
+      resolveDshHome(),
+      sessionId,
+      services.projectionCache,
+      services.workspaceRegistry
+    );
   } catch (error) {
     console.error("[delete-session] \u6E05\u7406\u4F1A\u8BDD\u6D3E\u751F\u8BB0\u5F55\u5931\u8D25:", sessionId, error);
   }
@@ -3074,25 +3149,22 @@ async function deleteStoredSessions(sessionIds, resolveServices = () => NO_HOST_
   const removable = wanted.filter((sessionId) => !failures.has(sessionId));
   let records = /* @__PURE__ */ new Map();
   try {
-    records = await forgetSessionRecordsBatch(resolveDshHome(), new Set(removable), services.projectionCache);
+    records = await forgetSessionRecordsBatch(
+      resolveDshHome(),
+      new Set(removable),
+      services.projectionCache,
+      services.workspaceRegistry
+    );
   } catch (error) {
     console.error("[delete-session] \u6279\u91CF\u6E05\u7406\u4F1A\u8BDD\u6D3E\u751F\u8BB0\u5F55\u5931\u8D25:", error);
   }
-  const deleted = [];
+  const deleted = [...removable];
   const failed = wanted.filter((sessionId) => failures.has(sessionId)).map((sessionId) => ({ sessionId, error: failures.get(sessionId) ?? "\u5220\u9664\u5931\u8D25" }));
-  for (const sessionId of removable) {
-    const directories = dirsById.get(sessionId)?.length ?? 0;
-    const cleaned = records.get(sessionId) ?? 0;
-    if (directories === 0 && cleaned === 0) {
-      failed.push({ sessionId, error: "\u4F1A\u8BDD\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u5220\u9664" });
-      continue;
-    }
-    deleted.push(sessionId);
-  }
   logPerf("deleteStoredSessions", startedAt, {
     requested: wanted.length,
     deleted: deleted.length,
-    failed: failed.length
+    failed: failed.length,
+    records: records.size
   });
   console.info("[delete-session] \u6279\u91CF\u5220\u9664\u5B8C\u6210:", deleted.length, "\u6761\uFF0C\u5931\u8D25", failed.length, "\u6761");
   return { deleted, failed };
@@ -3108,6 +3180,9 @@ var MAX_BATCH_SIZE = 1e3;
 function resolveSessionStore(ctx) {
   return ctx.get("sessions");
 }
+function resolveWorkspaceRegistry(ctx) {
+  return ctx.get("workspaceRegistry");
+}
 function resolveStorageDomain(ctx) {
   return ctx.get("storageDomain");
 }
@@ -3117,7 +3192,14 @@ function resolveRuntime(ctx) {
     resolveDshHome(),
     () => domain?.get("session_projcache")
   );
-  return { services: { sessions: resolveSessionStore(ctx), projectionCache }, projectionCache };
+  return {
+    services: {
+      sessions: resolveSessionStore(ctx),
+      workspaceRegistry: resolveWorkspaceRegistry(ctx),
+      projectionCache
+    },
+    projectionCache
+  };
 }
 function readSessionId(body) {
   if (typeof body !== "object" || body === null) return void 0;
@@ -3149,7 +3231,11 @@ function installDeleteSessionRoutes(ctx, webServer, sweep) {
         const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
         const runtime = resolveRuntime(ctx);
         if (pathname === CLEANUP_PATH) {
-          sendJson(response, 200, await cleanupResiduals(resolveDshHome(), runtime.projectionCache));
+          sendJson(response, 200, await cleanupResiduals(
+            resolveDshHome(),
+            runtime.projectionCache,
+            runtime.services.workspaceRegistry
+          ));
           return;
         }
         if (pathname === BATCH_PATH) {
@@ -3164,8 +3250,8 @@ function installDeleteSessionRoutes(ctx, webServer, sweep) {
             return;
           }
           sweep.arm(sessionIds);
-          const report2 = await deleteStoredSessions(sessionIds, () => runtime.services);
-          sendJson(response, 200, report2);
+          const report = await deleteStoredSessions(sessionIds, () => runtime.services);
+          sendJson(response, 200, report);
           return;
         }
         const body = await readJsonBody(request, MAX_BODY_BYTES2);
@@ -3179,11 +3265,7 @@ function installDeleteSessionRoutes(ctx, webServer, sweep) {
           return;
         }
         sweep.arm([sessionId]);
-        const report = await deleteStoredSession(sessionId, () => runtime.services);
-        if (report.directories === 0 && report.records === 0) {
-          sendJson(response, 404, { error: "\u4F1A\u8BDD\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u5220\u9664" });
-          return;
-        }
+        await deleteStoredSession(sessionId, () => runtime.services);
         sendJson(response, 200, { deleted: true });
       } catch (error) {
         console.error("[delete-session] \u5904\u7406\u5220\u9664\u8BF7\u6C42\u5931\u8D25:", error);

@@ -6,7 +6,12 @@
  *     由 {@link ProjectionCacheStore} 负责删除（优先走宿主存储域）；
  *   - `workspace.json`：工作区的会话排序、归档与置顶集合，只保存会话 id。
  *
- * 批量删除时工作区注册表只读一次、写一次：此前每条会话都全量读改写整份文件，
+ * 工作区注册表由宿主进程持有：直接改写文件后，宿主会用内存状态覆盖回来，
+ * 已删会话因此重新出现在列表里。所以优先调用宿主 `workspaceRegistry` 服务
+ * （detach / unarchive / unpin 走存储域写链，内存与磁盘一起更新），只有服务
+ * 不可用时才退回文件改写。
+ *
+ * 批量删除时工作区注册表只处理一次：此前每条会话都全量读改写整份文件，
  * 成本随「会话数 × 文件大小」增长（实测 300 条 × 10,000 id 需要 1.1 秒）。
  *
  * 搜索索引不在这里处理：`session-query` 每次查询前都与磁盘对比并自行删掉
@@ -18,6 +23,7 @@ import type { Stats } from 'node:fs'
 import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import type { WorkspaceApi, WorkspaceRegistryApi } from '../../../types/host'
 import type { ProjectionCacheStore } from './projcache-store'
 
 /** 工作区注册表文件：保存工作区顺序、归档集合与各工作区的会话顺序。 */
@@ -123,7 +129,7 @@ function pruneWorkspaceSessionIds(
 }
 
 /**
- * 批量从工作区注册表里摘掉会话 id。
+ * 批量从工作区注册表文件里摘掉会话 id。
  *
  * 注册表由宿主进程持有：它在归档、置顶、排序变更时整体重写。这里只读一次文件、
  * 删掉全部目标 id、写一次临时文件；写 temp 之后再确认目标文件在读写之间没有被宿主
@@ -133,7 +139,7 @@ function pruneWorkspaceSessionIds(
  * @param sessionIds 会话标识集合
  * @returns 每条会话清理掉的列表项数量
  */
-async function forgetWorkspaceAccounts(
+async function forgetWorkspaceAccountsByFile(
   dshHome: string,
   sessionIds: ReadonlySet<string>,
 ): Promise<Map<string, number>> {
@@ -149,6 +155,109 @@ async function forgetWorkspaceAccounts(
   console.warn('[delete-session] 工作区注册表连续被宿主改写，本次清理未生效:', file)
 
   return new Map()
+}
+
+/**
+ * 通过宿主注册表清掉这些会话的工作区记录。
+ *
+ * 宿主进程持有同一份注册表，直接改文件会被它的内存状态覆盖，已删会话随后
+ * 重新出现在列表里；这里的调用都走宿主的存储域写链，内存与磁盘一起更新，
+ * 且对不在集合里的 id 幂等，所以可以对每个工作区直接调用。
+ * @param registry 工作区注册表服务
+ * @param sessionIds 会话标识集合
+ * @returns 清理成功的会话（值固定为 1，表示归属记录已交给宿主处理）
+ */
+async function forgetWorkspaceAccountsThroughRegistry(
+  registry: WorkspaceRegistryApi,
+  sessionIds: ReadonlySet<string>,
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>()
+  const workspaces: readonly WorkspaceApi[] = registry.list()
+
+  await Promise.all(
+    [...sessionIds].map(async (sessionId) => {
+      try {
+        // 归档与置顶是注册表全局集合，先摘掉再处理归属，避免会话以「已归档」状态留在列表里
+        await registry.unarchiveSession(sessionId)
+        await registry.unpinSession(sessionId)
+        for (const workspace of workspaces) await workspace.detachSession(sessionId)
+        counts.set(sessionId, 1)
+      } catch (error) {
+        // 单条失败只记日志：其余会话仍应完成清理，删除正文的结果不受影响
+        console.error('[delete-session] 通过宿主注册表清理会话记录失败:', sessionId, error)
+      }
+    }),
+  )
+
+  return counts
+}
+
+/**
+ * 清理一批会话的工作区记录：优先宿主注册表，服务不可用时退回文件改写。
+ * @param dshHome DSH 主目录
+ * @param sessionIds 会话标识集合
+ * @param registry 工作区注册表服务；宿主版本不带该服务时为 undefined
+ * @returns 每条会话清理掉的记录数
+ */
+async function forgetWorkspaceAccounts(
+  dshHome: string,
+  sessionIds: ReadonlySet<string>,
+  registry?: WorkspaceRegistryApi,
+): Promise<Map<string, number>> {
+  if (registry !== undefined) {
+    try {
+      return await forgetWorkspaceAccountsThroughRegistry(registry, sessionIds)
+    } catch (error) {
+      // 服务读取失败（例如宿主尚未就绪）时退回文件改写，尽量把记录清掉
+      console.error('[delete-session] 宿主注册表不可用，改用文件清理:', error)
+    }
+  }
+
+  return forgetWorkspaceAccountsByFile(dshHome, sessionIds)
+}
+
+/**
+ * 列出工作区注册表里记录的全部会话 id。
+ *
+ * 宿主的 `sessionIds` 投影会过滤掉读不到会话头的 id，清理残留时必须看文件里的原始记录，
+ * 否则永远找不到那些「目录已消失、记录还在」的条目。
+ * @param dshHome DSH 主目录
+ * @returns 注册表里出现过的会话 id 集合
+ */
+export async function listWorkspaceSessionIds(dshHome: string): Promise<Set<string>> {
+  const file = join(dshHome, ...WORKSPACE_STORAGE_PATH)
+  const ids = new Set<string>()
+  let document: unknown
+
+  try {
+    document = JSON.parse(await readFile(file, 'utf8'))
+  } catch (error) {
+    if (isEnoent(error)) return ids
+
+    console.error('[delete-session] 读取工作区注册表失败:', file, error)
+    throw error
+  }
+
+  if (!isRecord(document)) return ids
+
+  const collect = (value: unknown): void => {
+    if (!Array.isArray(value)) return
+
+    for (const item of value) if (typeof item === 'string') ids.add(item)
+  }
+
+  const global = isRecord(document['global']) ? document['global'] : undefined
+  for (const key of GLOBAL_SESSION_LISTS) collect(global?.[key])
+
+  const tables = isRecord(document['tables']) ? document['tables'] : undefined
+  const workspaces = tables !== undefined && isRecord(tables['workspaces']) ? tables['workspaces'] : undefined
+  if (workspaces !== undefined) {
+    for (const record of Object.values(workspaces)) {
+      if (isRecord(record)) collect(record['sessionIds'])
+    }
+  }
+
+  return ids
 }
 
 /**
@@ -275,12 +384,14 @@ async function countSurvivingIds(
  * @param dshHome DSH 主目录
  * @param sessionIds 会话标识集合
  * @param projectionCache 投影缓存清理器；省略时只清工作区注册表
+ * @param workspaceRegistry 工作区注册表服务；省略时退回文件改写
  * @returns 每条会话清理掉的记录数
  */
 export async function forgetSessionRecordsBatch(
   dshHome: string,
   sessionIds: ReadonlySet<string>,
   projectionCache?: ProjectionCacheStore,
+  workspaceRegistry?: WorkspaceRegistryApi,
 ): Promise<Map<string, number>> {
   const caches = projectionCache === undefined
     ? new Map<string, number>()
@@ -288,7 +399,7 @@ export async function forgetSessionRecordsBatch(
   // 工作区清理失败不应让已完成的投影缓存清理回滚；沿用「只记日志」的旧约定
   let accounts = new Map<string, number>()
   try {
-    accounts = await forgetWorkspaceAccounts(dshHome, sessionIds)
+    accounts = await forgetWorkspaceAccounts(dshHome, sessionIds, workspaceRegistry)
   } catch (error) {
     console.error('[delete-session] 清理工作区注册表失败:', error)
   }
@@ -306,14 +417,21 @@ export async function forgetSessionRecordsBatch(
  * @param dshHome DSH 主目录
  * @param sessionId 会话标识
  * @param projectionCache 投影缓存清理器；省略时只清工作区注册表
+ * @param workspaceRegistry 工作区注册表服务；省略时退回文件改写
  * @returns 清理掉的记录数
  */
 export async function forgetSessionRecords(
   dshHome: string,
   sessionId: string,
   projectionCache?: ProjectionCacheStore,
+  workspaceRegistry?: WorkspaceRegistryApi,
 ): Promise<number> {
-  const counts = await forgetSessionRecordsBatch(dshHome, new Set([sessionId]), projectionCache)
+  const counts = await forgetSessionRecordsBatch(
+    dshHome,
+    new Set([sessionId]),
+    projectionCache,
+    workspaceRegistry,
+  )
 
   return counts.get(sessionId) ?? 0
 }

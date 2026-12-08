@@ -136,6 +136,8 @@ export interface HostPluginContext {
   sessionPersistence?: SessionPersistenceApi
   /** 会话存储服务；删除前用它把尚未落盘的会话刷到磁盘。 */
   sessions?: SessionStoreApi
+  /** 工作区注册表；删除后用它清掉会话的归属、归档与置顶记录。 */
+  workspaceRegistry?: WorkspaceRegistryApi
   /** 存储域设施；删除会话投影缓存时保持宿主内存表与磁盘一致。 */
   storageDomain?: StorageDomainApi
 }
@@ -157,6 +159,39 @@ export interface SessionStoreApi {
    * @returns 宿主是否报告刷盘成功
    */
   flush?(session: SessionLike): Promise<boolean>
+}
+
+/** 一个工作区：只声明删除会话时用到的归属操作。 */
+export interface WorkspaceApi {
+  /**
+   * 把会话从该工作区的归属记录里摘掉。
+   *
+   * 宿主实现走存储域写链（内存表与磁盘文档一起更新），对不在归属里的 id 幂等，
+   * 因此可以对每个工作区直接调用。
+   * @param sessionId 会话标识
+   */
+  detachSession(sessionId: string): Promise<void>
+}
+
+/**
+ * 工作区注册表服务：删除会话时同步清掉归属、归档与置顶记录。
+ *
+ * 直接改写 `workspace.json` 会被宿主用内存状态覆盖，已删会话随后重新出现在列表里；
+ * 这里的方法都经由宿主自己的写链，内存与磁盘保持一致。
+ */
+export interface WorkspaceRegistryApi {
+  /** @returns 当前全部工作区 */
+  list(): readonly WorkspaceApi[]
+  /**
+   * 把会话移出归档集合。
+   * @param sessionId 会话标识；不在归档里时幂等
+   */
+  unarchiveSession(sessionId: string): Promise<void>
+  /**
+   * 把会话移出置顶集合。
+   * @param sessionId 会话标识；不在置顶里时幂等
+   */
+  unpinSession(sessionId: string): Promise<void>
 }
 
 /** 存储域里的一张表：删除与宿主内存表同步，删掉的记录不会被后续写入带回来。 */
